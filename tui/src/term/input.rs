@@ -801,6 +801,7 @@ pub(super) fn submit_line(
                     return Ok(KeyAction::Redraw);
                 }
             };
+            let mut window_prompt = None;
             if transcript.is_compacting() || (transcript.streaming && !images.is_empty()) {
                 if !transcript.queue_compaction_images(&prepared, images, false) {
                     return Ok(KeyAction::Redraw);
@@ -808,15 +809,19 @@ pub(super) fn submit_line(
                     crate::commands::flush_compaction_queue(client, transcript, false)?;
                 }
             } else {
-                if let Err(error) =
-                    client.send(user_turn_rpc(transcript.streaming, &prepared, images))
-                {
-                    transcript.show_error(&error);
-                    return Ok(KeyAction::Redraw);
+                match client.send(user_turn_rpc(transcript.streaming, &prepared, images)) {
+                    Ok(id) => window_prompt = client.is_observing().then_some(id),
+                    Err(error) => {
+                        transcript.show_error(&error);
+                        return Ok(KeyAction::Redraw);
+                    }
                 }
             }
             history.push_owned(&typed,input);
             input.clear();
+            if let Some(id) = window_prompt {
+                history.window_prompt = history.entries.len().checked_sub(1).map(|index| (id, index, input.content_revision));
+            }
             Ok(KeyAction::Redraw)
         }
         Action::EditorialMenu { title, items } => Ok(KeyAction::EditorialMenu { title, items }),

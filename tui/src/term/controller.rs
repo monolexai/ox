@@ -2827,6 +2827,8 @@ impl UiLoop {
         match super::runtime_events::drain_rpc_with_setup(
             &mut self.client,
             &mut self.transcript,
+            &mut self.history,
+            &mut self.input,
             root_scroll,
             &mut self.dirty,
             &mut self.prev_frame,

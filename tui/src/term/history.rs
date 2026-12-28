@@ -6,9 +6,19 @@ pub(super) struct History {
     pub(super) index: Option<usize>,
     pub(super) draft: String,
     pub(super) owned: std::collections::BTreeMap<usize, LineEditor>,
+    pub(super) window_prompt: Option<(String, usize, u64)>,
 }
 
 impl History {
+    pub(super) fn settle_window_prompt(&mut self, id: &str, rejected: bool, input: &mut LineEditor) {
+        let Some((pending, index, revision)) = &self.window_prompt else { return; };
+        if pending != id { return; }
+        if rejected && input.content_revision == *revision && input.is_empty() && *index < self.entries.len() {
+            self.restore_entry(*index, input);
+        }
+        self.window_prompt = None;
+    }
+
     pub(super) fn push_owned(&mut self, text: &str, editor: &LineEditor) {
         self.push(text);
         let Some(index)=self.entries.len().checked_sub(1).filter(|index|self.entries[*index]==text) else {return;};

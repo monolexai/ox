@@ -8,6 +8,8 @@ use serde_json::Value;
 pub(super) fn drain_rpc_with_setup(
     client: &mut RuntimeClient,
     transcript: &mut Transcript,
+    history: &mut super::History,
+    input: &mut super::LineEditor,
     scroll: &mut usize,
     dirty: &mut bool,
     prev_frame: &mut Vec<String>,
@@ -33,6 +35,7 @@ pub(super) fn drain_rpc_with_setup(
         }
         let signal = Signal::from_value(event);
         if let Signal::Response(response) = &signal {
+            history.settle_window_prompt(&response.id, response.raw["success"] == false, input);
             if crate::model_picker::receive(transcript, &response.raw) {
                 *dirty = true;
                 continue;
