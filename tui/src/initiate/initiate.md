@@ -30,6 +30,15 @@ ox --once asks in a new conversation, or in the one --session names, and exits. 
 terminal it draws the answer. Into a pipe or a file it prints the answer alone; what
 went wrong goes to standard error, and the exit status is 0 only for an answer.
 
+Additional windows on the same OX conversation are read-only by default. In the
+first window, open /settings and set Additional OX windows to all, then reopen
+the other windows. This saves "secondWindow": "all" in the user's settings.json
+on the computer running OX. It includes windows opened over SSH on that account.
+They can send messages, stop an answer and change the model or thinking level.
+The first window keeps shell commands, permissions, branching and rewinding.
+OX announces when a writable window joins or leaves. Set the option to off to
+stop additional input without ending the conversation.
+
 One service keeps every conversation. It starts by itself, goes on when a window is
 closed, and is replaced after an update when nothing runs in it. The store is in
 ~/.ox/host, or in ~/.oxv1/host where an earlier version made it. OX_HOME,

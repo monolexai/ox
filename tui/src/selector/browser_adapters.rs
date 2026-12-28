@@ -57,16 +57,16 @@ pub(crate) fn new_models(label: &str, catalog: Option<&NewModels>, selected: Opt
     let mut categories = vec![BrowserCategory { id: "native-default".into(), label: "Default".into() }];
     let mut rows = vec![BrowserRow {
         id: "new-model-default".into(), action: "new-model-default".into(),
-        label: "Native default".into(), description: "Use this runtime's model default".into(),
+        label: "Runtime default".into(), description: "Let the runtime choose the model.".into(),
         category: "native-default".into(), enabled: true, current: selected.is_none(),
         ..Default::default()
     }];
     if catalog.is_some_and(|models|models.native_model_input) {
-        categories.push(BrowserCategory { id: "native-model-id".into(), label: "Native ID".into() });
+        categories.push(BrowserCategory { id: "native-model-id".into(), label: "Model ID".into() });
         rows.push(BrowserRow {
             id: "new-model-custom".into(), action: "new-model-custom".into(),
-            label: "Use native model ID…".into(),
-            description: "Enter an exact ID. The selected runtime resolves it on start.".into(), primary: "Type ID".into(),
+            label: "Enter a model ID…".into(),
+            description: "Use a model that is missing from the list.".into(), primary: "type ID".into(),
             category: "native-model-id".into(), enabled: true,
             search: "custom unlisted exact native model ID".into(), ..Default::default()
         });
@@ -82,10 +82,10 @@ pub(crate) fn new_models(label: &str, catalog: Option<&NewModels>, selected: Opt
                 label: choice.title.clone(), description: choice.description.clone().unwrap_or_default(),
                 search: format!("{} {} {} {}", choice.title, choice.model, category,
                     choice.description.as_deref().unwrap_or_default()),
-                facts: vec![("Start".into(), format!("New {label} · Select before starting")),
-                    ("List source".into(), catalog.source.clone()),
+                facts: vec![("Session".into(), label.into()),
                     ("Effort".into(), if choice.reasoning.is_empty() { "Runtime default".into() }
-                        else { choice.reasoning.iter().map(|level|level.title.as_str()).collect::<Vec<_>>().join(" / ") })],
+                        else { choice.reasoning.iter().map(|level|level.title.as_str()).collect::<Vec<_>>().join(" / ") }),
+                    ("List source".into(), catalog.source.clone())],
                 cells: vec![category.clone(), choice.model.clone()], category,
                 enabled: true, current: selected == Some(choice.selection_value().as_str()), ..Default::default()
             });
@@ -93,44 +93,50 @@ pub(crate) fn new_models(label: &str, catalog: Option<&NewModels>, selected: Opt
     }
     let status = match catalog {
         Some(catalog) => match &catalog.status {
-            NewModelsStatus::Reading => "Reading models… · Native default is available".into(),
-            NewModelsStatus::Unavailable(why) => format!("Models unavailable: {why} · Native default is available"),
-            NewModelsStatus::Ready => format!("{}{} models · {}",
-                catalog.choices.len(), if catalog.complete { "" } else { " known" }, catalog.source),
+            NewModelsStatus::Reading => "Loading models… You can still use the runtime default.".into(),
+            NewModelsStatus::Unavailable(why) => format!("Model list unavailable. {why}"),
+            NewModelsStatus::Ready if catalog.choices.is_empty() => "No models listed. You can use the runtime default.".into(),
+            NewModelsStatus::Ready => "Choose a model to return to session settings.".into(),
         },
-        None => "Model discovery unavailable · Native default is available".into(),
+        None => "You can use the runtime default.".into(),
     };
-    let selected = rows.iter().find(|row| row.current).map(|row|row.label.as_str()).or(selected).unwrap_or("Native default");
+    let selected = rows.iter().find(|row| row.current).map(|row|row.label.as_str()).or(selected).unwrap_or("Runtime default");
     BrowserView {
-        summary: format!("Start with {selected}"),
-        context: "Before Start".into(), categories, rows, status,
+        summary: format!("Selected · {selected}"), categories, rows, status,
         columns: vec![
             BrowserColumn { id: "provider".into(), label: "Provider".into(), width: 18, priority: 0 },
             BrowserColumn { id: "model".into(), label: "Native model".into(), width: 30, priority: 1 },
         ],
-        primary_label: "Choose for start".into(), empty_message: "No matching models".into(),
+        primary_label: "choose".into(), empty_message: "No matching models".into(),
         ..Default::default()
     }
 }
 
 pub(crate) fn locations(
-    label: &str,
     prepared_directory: Option<&Path>,
     locations: &[NewLocation],
     status: &NewLocationsStatus,
 ) -> BrowserView {
     let prepared = prepared_directory.filter(|path| !path.as_os_str().is_empty());
     let mut rows = vec![BrowserRow {
+        id: "new-keep".into(), action: "new-keep".into(),
+        label: "Keep this folder".into(), current: true, enabled: true, primary: "keep".into(),
+        description: "Return without changing the folder.".into(),
+        category: "current".into(), ..Default::default()
+    }, BrowserRow {
+        id: "new-custom".into(), action: "new-custom".into(),
+        label: "Enter a path…".into(), description: "Enter an absolute path or ~/folder.".into(),
+        primary: "type path".into(), category: "current".into(), enabled: true, ..Default::default()
+    }, BrowserRow {
         id: "new-current".into(), action: "new-current".into(),
-        label: "Current directory".into(),
-        description: prepared.map_or_else(
-            || "Use the workspace's current default".into(),
-            |path| path.display().to_string(),
-        ),
+        label: "Reset to default".into(),
+        description: "Use the workspace’s default folder.".into(),
         category: "current".into(),
-        cells: vec![prepared.map_or_else(String::new, |path| path.display().to_string()), "Workspace default".into()],
         enabled: true, ..Default::default()
     }];
+    if prepared.is_none() && matches!(status, NewLocationsStatus::Unavailable(_)) {
+        rows.remove(0);
+    }
     let mut projects_count = 0usize;
     let mut open_count = 0usize;
     let mut recent_count = 0usize;
@@ -146,7 +152,8 @@ pub(crate) fn locations(
         rows.push(BrowserRow {
             id: location_key(&location.directory), action: location_key(&location.directory),
             label: location.label.clone(), description: display.clone(),
-            category: category.into(), cells: vec![display, source],
+            category: category.into(), cells: vec![display, source.clone()],
+            facts: vec![("Folder".into(), location.directory.display().to_string()), ("From".into(), source)],
             current: prepared == Some(location.directory.as_path()),
             enabled: true, ..Default::default()
         });
@@ -159,12 +166,6 @@ pub(crate) fn locations(
             enabled: true, ..Default::default()
         });
     }
-    rows.push(BrowserRow {
-        id: "new-custom".into(), action: "new-custom".into(),
-        label: "Choose another folder…".into(), description: "Enter an existing absolute directory".into(),
-        category: "current".into(), cells: vec![String::new(), "Choose folder".into()],
-        enabled: true, ..Default::default()
-    });
     let mut categories = vec![BrowserCategory { id: "current".into(), label: "Current".into() }];
     if projects_count > 0 { categories.push(BrowserCategory { id: "projects".into(), label: "Projects".into() }); }
     if open_count > 0 { categories.push(BrowserCategory { id: "open".into(), label: "Open".into() }); }
@@ -185,15 +186,15 @@ pub(crate) fn locations(
         NewLocationsStatus::Unavailable(why) => format!("{} · partial: {why}", summary()),
     };
     BrowserView {
-        context: prepared.map_or_else(|| format!("New {label}"),
-            |path| format!("New {label} · Directory: {}", path.display())),
+        summary: prepared.map_or_else(|| "Choose a working directory".into(),
+            |path| format!("Selected · {}", path.display())),
         categories,
         columns: vec![
             BrowserColumn { id: "path".into(), label: "Directory".into(), width: 40, priority: 0 },
             BrowserColumn { id: "source".into(), label: "Source".into(), width: 18, priority: 1 },
         ],
-        rows, status: format!("{availability} · Choose a location, then review options before Start"),
-        primary_label: "Use location".into(), empty_message: "No matching locations".into(),
+        rows, status: availability,
+        primary_label: "choose".into(), empty_message: "No matching folders".into(),
         ..Default::default()
     }
 }

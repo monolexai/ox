@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal_source::{NewLocationKind, NewLocationsStatus, NewModels, NewModelsStatus, NewSessionOptions, NewSessionSelection};
+use crate::terminal_source::{NewLocationsStatus, NewModels, NewModelsStatus, NewSessionOptions, NewSessionSelection};
 
 const DIRECTORY: &str = "new-directory";
 const START: &str = "new-start";
@@ -7,8 +7,7 @@ const INSTALL: &str = "new-install-runtimes";
 const PATH: &str = "new-path:";
 const MODEL_ID: &str = "new-model-id:";
 pub(super) const LAUNCHER_SCOPE: &str = "new-runtime-browser";
-pub(super) const LAUNCHER_START_SCOPE: &str = "new-runtime-start";
-pub(super) const SCOPE: &str = "new-session-options";
+pub(super) use crate::selector::{NEW_START as LAUNCHER_START_SCOPE, NEW_OPTIONS as SCOPE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page { Options, Locations, Prompt, Mode, Model, ModelId, Effort, Path }
@@ -24,7 +23,6 @@ pub(super) struct NewSession {
     mode: Option<String>,
     model: Option<String>,
     model_unlisted: bool,
-    model_draft: String,
     sdk_model: Option<crate::terminal_source::NewSdkModelSelection>,
     reasoning: Option<String>,
     page: Page,
@@ -33,8 +31,9 @@ pub(super) struct NewSession {
     refresh_pending: bool,
 }
 
-fn item(value: &str, label: impl Into<String>, description: impl Into<String>) -> crate::selector::Item {
-    crate::selector::Item { value: value.into(), label: label.into(), description: description.into(), ..Default::default() }
+fn item(value: &str, label: impl Into<String>, description: impl Into<String>, action: &str, help: impl Into<String>) -> crate::selector::Item {
+    crate::selector::Item { value: value.into(), label: label.into(), description: description.into(),
+        status: action.into(), help: help.into(), ..Default::default() }
 }
 
 fn location_key(path: &Path) -> String {
@@ -79,168 +78,125 @@ impl NewSession {
         let name = destination.as_deref()
             .filter(|label| *label != self.label && !self.label.ends_with(&format!(" · {label}")))
             .map_or_else(|| self.label.clone(), |ws| format!("{} · {ws}", self.label));
+        let title = |step: &str| format!("New / {step} · {name}");
         if self.page == Page::ModelId {
-            let hint = if self.notice.is_empty() {
-                "Exact native ID, unlisted and unverified. No effort is assumed. Enter keeps it; Esc cancels."
-            } else { &self.notice };
-            return Overlay::input(&format!("New {name} / Native model ID"), MODEL_ID,
-                &self.model_draft, hint)
+            return Overlay::input(&title("Model ID"), MODEL_ID,
+                self.model.as_deref().unwrap_or(""),
+                "Type the exact model ID. The runtime checks it when you start. Effort will use its default.")
                 .native_input().scoped_to(SCOPE);
         }
         if self.page == Page::Path {
-            return Overlay::input(&format!("New {name} / Directory"), PATH,
+            return Overlay::input(&title("Enter a path"), PATH,
                 self.directory.as_ref().and_then(|path| path.to_str()).unwrap_or(""),
-                "Enter an existing absolute directory or ~/path. Enter uses it; Esc goes back.").native_input().scoped_to(SCOPE);
+                "Use an existing folder on the selected machine. Enter an absolute path or ~/folder.").native_input().scoped_to(SCOPE);
         }
         let mut rows = Vec::new();
-        let suffix = match self.page {
+        let step = match self.page {
             Page::Options => {
-                rows.push(item(DIRECTORY, "Directory", self.directory.as_ref().map_or_else(
-                    || if self.notice.is_empty() { "Reading…".into() } else { "Unavailable".into() },
-                    |path| if path.as_os_str().is_empty() { "Workspace default".into() } else { path.display().to_string() })));
-                if let Some(choices) = options.and_then(|options| options.prompts.as_ref()) {
-                    let label = self.prompt.as_ref().and_then(|name| choices.choices.iter().find(|choice| &choice.name == name))
-                        .map_or("None", |choice| choice.label.as_str());
-                    rows.push(item("new-prompts", "Start prompt", label));
+                let directory = self.directory.as_ref().map_or_else(
+                    || if self.notice.is_empty() { "Reading…".into() } else { "Choose a folder".into() },
+                    |path| if path.as_os_str().is_empty() { "Workspace default".into() } else { path.display().to_string() });
+                if !self.notice.is_empty() {
+                    rows.push(item("new-reload", "Try again", &self.notice, "retry", &self.notice));
+                } else if options.is_none() {
+                    rows.push(item(START, "Start", "Preparing session…", "", "Reading the working directory and available settings."));
+                } else {
+                    rows.push(item(START, "Start", &self.label, "start", "Open a new session. The current one stays open."));
                 }
-                if let Some(choices) = options.and_then(|options| options.modes.as_ref()) {
-                    let label = self.mode.as_ref().and_then(|name| choices.choices.iter().find(|choice| &choice.name == name))
-                        .map_or("Default", |choice| choice.label.as_str());
-                    rows.push(item("new-modes", "Launch mode", label));
+                let hint = if self.notice.is_empty() { format!("Choose a folder or type a path.\n{directory}") }
+                    else { format!("Choose another folder or retry.\n{}", self.notice) };
+                rows.push(item(DIRECTORY, "Directory", &directory, "edit", hint));
+                if let Some(models) = options.and_then(|o| o.models.as_ref()) {
+                    let model = self.chosen_model().map(|model| {
+                        let provider = model.provider.as_ref().or(model.sdk_provider.as_ref());
+                        provider.map_or_else(|| model.title.clone(), |provider| format!("{} · {provider}", model.title))
+                    })
+                        .or_else(|| self.sdk_model.as_ref().map(|sdk| format!("{} / {}", sdk.provider, sdk.model)))
+                        .or_else(|| self.model.clone()).unwrap_or_else(|| "Runtime default".into());
+                    let hint = match &models.status {
+                        NewModelsStatus::Reading => "Loading models. You can start with the current setting.".into(),
+                        NewModelsStatus::Unavailable(why) => format!("Model list unavailable. {why}"),
+                        NewModelsStatus::Ready if models.native_model_input => "Choose a model or enter a model ID.".into(),
+                        NewModelsStatus::Ready => "Choose a model for this session.".into(),
+                    };
+                    let details = self.chosen_model().map_or_else(|| hint.clone(), |choice| format!("{hint}\n{}", choice.model));
+                    rows.push(item("new-models", "Model", &model, "edit", details));
                 }
-                let model_label = self.chosen_model().map(|model| model.title.clone())
-                    .or_else(|| self.sdk_model.as_ref().map(|sdk| format!("{} · {} · Selection kept", sdk.provider, sdk.model)))
-                    .or_else(|| self.model.as_ref().map(|model| format!("{model} · {}",
-                        if self.model_unlisted { "Unlisted / unverified" } else { "Selection kept" })))
-                    .unwrap_or_else(|| "Native default".into());
-                rows.push(item("new-models", "Model", model_label));
-                if options.and_then(|o|o.models.as_ref()).is_some_and(|models|models.native_model_input) {
-                    rows.push(item("new-model-custom", "Use native model ID…", "Enter an unlisted ID for this runtime"));
+                for (value, label, choices, choice, default, hint) in [
+                    ("new-prompts", "Start prompt", options.and_then(|o| o.prompts.as_ref()), &self.prompt, "None", "Choose the first prompt to send when the session starts."),
+                    ("new-modes", "Launch mode", options.and_then(|o| o.modes.as_ref()), &self.mode, "Default", "Choose how the runtime starts."),
+                ] {
+                    if let Some(choices) = choices {
+                        let current = choices.choices.iter().find(|row| Some(&row.name) == choice.as_ref());
+                        rows.push(item(value, label, current.map_or(default, |row| row.label.as_str()), "change", hint));
+                    }
                 }
                 if self.reasoning.is_some() || self.chosen_model().is_some_and(|model| !model.reasoning.is_empty()) {
-                    let effort = self.reasoning.as_ref().map_or_else(|| "Native default".into(), |value|
+                    let effort = self.reasoning.as_ref().map_or_else(|| "Model default".into(), |value|
                         self.chosen_model().and_then(|model| model.reasoning.iter().find(|choice| &choice.value == value))
-                            .map_or_else(|| format!("{value} · Selection kept"), |choice| choice.title.clone()));
-                    rows.push(item("new-efforts", "Effort", effort));
+                            .map_or_else(|| value.clone(), |choice| choice.title.clone()));
+                    rows.push(item("new-efforts", "Effort", effort, "edit", "Choose how much the model reasons."));
                 }
-                if let Some(models) = options.and_then(|options| options.models.as_ref()) {
-                    match &models.status {
-                        NewModelsStatus::Reading => rows.push(item("", "Reading models…", "Native default is available")),
-                        NewModelsStatus::Unavailable(why) => rows.push(item("", "Models unavailable", why)),
-                        NewModelsStatus::Ready => {}
-                    }
-                }
-                rows.push(item(if options.is_some() { START } else { "" }, format!("Start {}", self.label),
-                    if options.is_some() { "New session · Source stays open" } else { "Waiting for an available directory" }));
-                if !self.notice.is_empty() { rows.push(item("new-reload", "Reload options", &self.notice)); }
-                ""
+                "Session settings"
             }
-            Page::Locations => {
-                rows.push(item("new-current", "Current directory", "Use the workspace's current default"));
-                if let Some(options) = options {
-                    for (kind, heading) in [
-                        (NewLocationKind::Workspace, "Workspace"),
-                        (NewLocationKind::Project, "Projects"),
-                        (NewLocationKind::Open, "Open sessions"),
-                        (NewLocationKind::Recent, "Recent locations"),
-                    ] {
-                        let matching: Vec<_> = options.locations.iter().filter(|loc| loc.kind == kind).collect();
-                        if !matching.is_empty() {
-                            rows.push(item("", heading, ""));
-                            for location in matching {
-                                rows.push(item(&location_key(&location.directory), &location.label, location.directory.display().to_string()));
-                            }
-                        }
-                    }
-                    match &options.locations_status {
-                        NewLocationsStatus::Reading => rows.push(item("", "Reading locations…", "")),
-                        NewLocationsStatus::Ready if options.locations.is_empty() => rows.push(item("", "No saved locations", "")),
-                        NewLocationsStatus::Unavailable(why) => rows.push(item("new-reload", "Locations unavailable · Retry", why)),
-                        _ => {}
-                    }
-                }
-                rows.push(item("new-custom", "Choose another folder…", ""));
-                " / Directory"
-            }
+            Page::Locations => "Directory",
             Page::Prompt | Page::Mode => {
                 let choices = options.and_then(|options| if self.page == Page::Prompt { options.prompts.as_ref() } else { options.modes.as_ref() });
                 if let Some(choices) = choices {
                     for (index, choice) in choices.choices.iter().enumerate() {
+                        let detail = choice.refused.as_ref().or(choice.detail.as_ref()).cloned().unwrap_or_default();
                         rows.push(item(format!("new-choice:{index}").as_str(),
-                            &choice.label, choice.refused.as_ref().or(choice.detail.as_ref()).cloned().unwrap_or_default()));
+                            &choice.label, &detail, "choose", format!("{}\n{detail}", choice.label)));
                     }
-                    rows.extend(choices.notes.iter().map(|note| item("", note, "")));
+                    rows.extend(choices.notes.iter().map(|note| item("", "Note", note, "", note)));
                 }
-                if self.page == Page::Prompt { " / Start prompt" } else { " / Launch mode" }
+                if self.page == Page::Prompt { "Start prompt" } else { "Launch mode" }
             }
-            Page::Model => " / Model",
+            Page::Model => "Model",
             Page::Effort => {
-                rows.push(item("new-effort-default", "Native default", "Use this model's effort default"));
+                rows.push(item("new-effort-default", "Model default", "", "choose", "Let the model choose the reasoning effort."));
                 if let Some(model) = self.chosen_model() {
                     rows.extend(model.reasoning.iter().map(|choice| {
                         let description = if choice.title.eq_ignore_ascii_case(&choice.value) { "" } else { choice.value.as_str() };
-                        item(&effort_key(&choice.value), &choice.title, description)
+                        item(&effort_key(&choice.value), &choice.title, description, "choose", format!("{} · {}", model.title, choice.title))
                     }));
                 }
-                " / Effort"
+                "Reasoning effort"
             }
             Page::Path | Page::ModelId => unreachable!(),
         };
-        let sep = crate::glyphs::pick(" │ ", " │ ", " | ");
-        let kv = |k: &str, v: &str| format!("{k:<9}{sep}{v}");
-        let mut detail = self.directory.as_ref()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(|path| kv("Directory", &path.display().to_string()))
-            .unwrap_or_else(||if self.options.is_some() { kv("Directory", "Workspace default") }
-                else if self.notice.is_empty() { kv("Directory", "Reading…") } else { self.notice.clone() });
-        if self.page == Page::Options {
-            let mut lines = vec![detail];
-            if let Some(m) = self.chosen_model() {
-                lines.push(kv("Model", &m.model));
-                if let Some(p) = m.provider.as_ref() {
-                    lines.push(kv("Provider", p));
-                }
-            } else {
-                lines.push(kv("Model", self.model.as_deref().unwrap_or("Runtime default")));
-            }
-            lines.push(kv("Effort", self.reasoning.as_deref().unwrap_or("Runtime default")));
-            lines.push(kv("Workspace", destination.as_deref().unwrap_or("Current workspace")));
-            lines.push(kv("Runtime", &self.label));
-            detail = format!("{}\n\nStarts a separate session.\nHistory and draft stay with the source.", lines.join("\n"));
-        }
-        for row in &mut rows {
-            if !row.value.is_empty() {
-                row.help = options.and_then(|options| options.locations.iter().find(|location| location_key(&location.directory) == row.value))
-                    .map_or_else(|| detail.clone(), |location| format!("Directory: {}", location.directory.display()));
-            }
-        }
-        let title = format!("New {name}{suffix}");
-        let mut overlay = Overlay::value_menu(&title, rows).path_descriptions().scoped_to(SCOPE);
+        let headings = if self.page == Page::Options { ("Setting", "Value") } else { ("Choice", "Details") };
+        let mut overlay = Overlay::value_menu(&title(step), rows).headed(headings).scoped_to(SCOPE);
         if self.page == Page::Locations {
-            let status = options.map_or(&NewLocationsStatus::Reading, |options| &options.locations_status);
+            let status = options.map(|options| options.locations_status.clone()).unwrap_or_else(|| {
+                if self.notice.is_empty() { NewLocationsStatus::Reading } else { NewLocationsStatus::Unavailable(self.notice.clone()) }
+            });
             overlay = overlay.with_browser(crate::selector::browser_adapters::locations(
-                &name, self.directory.as_deref(), options.map_or(&[], |options| options.locations.as_slice()), status,
+                options.map(|options| options.directory.as_path()), options.map_or(&[], |options| options.locations.as_slice()), &status,
             ));
         }
         if self.page == Page::Model {
             let selected_model = self.model_browser_value();
             let catalog = options.and_then(|options| options.models.as_ref());
-            let mut view = crate::selector::browser_adapters::new_models(&name, catalog, selected_model.as_deref());
-            if options.is_none() {
-                view.status = if self.notice.is_empty() { "Reading models…".into() } else { self.notice.clone() };
-            }
-            if catalog.is_none_or(|models| models.status != NewModelsStatus::Ready) {
-                view.empty_message.clone_from(&view.status);
-            }
+            let view = crate::selector::browser_adapters::new_models(&name, catalog, selected_model.as_deref());
             overlay = overlay.with_browser(view);
         }
         let initial = match self.page {
-            Page::Options if options.is_some() => START.into(),
-            Page::Locations => "new-current".into(),
+            Page::Options if !self.notice.is_empty() => "new-reload".into(),
+            Page::Options => START.into(),
+            Page::Locations if options.is_some() => "new-keep".into(),
+            Page::Locations => "new-custom".into(),
+            Page::Model if self.model_unlisted => "new-model-custom".into(),
             Page::Model => self.model_browser_value().as_deref().map(crate::selector::browser_adapters::new_model_key)
                 .unwrap_or_else(|| "new-model-default".into()),
             Page::Effort => self.reasoning.as_deref().map(effort_key).unwrap_or_else(|| "new-effort-default".into()),
-            _ => DIRECTORY.into(),
+            Page::Mode | Page::Prompt => {
+                let (choices, current) = if self.page == Page::Mode { (options.and_then(|o| o.modes.as_ref()), &self.mode) }
+                    else { (options.and_then(|o| o.prompts.as_ref()), &self.prompt) };
+                let position = choices.and_then(|list| list.choices.iter().position(|choice| current.as_ref() == Some(&choice.name)));
+                format!("new-choice:{}", position.unwrap_or(0))
+            }
+            Page::Path | Page::ModelId => unreachable!(),
         };
         overlay.select_value(selected.unwrap_or(&initial));
         overlay
@@ -419,10 +375,9 @@ impl UiLoop {
             else if self.overlay.is_none() { self.overlay = previous; }
             return;
         }
-        let mut overlay = Overlay::value_menu(&format!("New {}", offer.label), vec![crate::selector::Item {
-            label: format!("Start {}", offer.label), value: offer.name,
-            description: "Use this workspace's launch defaults".into(), ..Default::default()
-        }]).scoped_to(LAUNCHER_START_SCOPE);
+        let mut overlay = Overlay::value_menu(&format!("New / Session settings · {}", offer.label), vec![
+            item(&offer.name, "Start", offer.label, "start", "Open a new session using this workspace’s defaults."),
+        ]).headed(("Setting", "Value")).scoped_to(LAUNCHER_START_SCOPE);
         if let Some(previous) = previous { overlay.set_parent(previous); }
         self.overlay = Some(overlay);
         self.refocus_sidebar = true;
@@ -458,7 +413,7 @@ impl UiLoop {
             Ok(true) => {
                 let label = self.terminals.offers().into_iter().find(|row| row.name == offer).map_or_else(|| offer.to_owned(), |row| row.label);
                 self.new_session = Some(NewSession { launcher: None, group:None, offer: offer.into(), label, options: None, directory: None,
-                    prompt: None, mode: None, model: None, model_unlisted: false, model_draft: String::new(), sdk_model: None, reasoning: None, page: Page::Options, notice: String::new(), submitted: false, refresh_pending: false });
+                    prompt: None, mode: None, model: None, model_unlisted: false, sdk_model: None, reasoning: None, page: Page::Options, notice: String::new(), submitted: false, refresh_pending: false });
                 self.show_new_session(None);
                 true
             }
@@ -476,12 +431,11 @@ impl UiLoop {
         }
     }
 
-    fn refresh_new_session(&mut self, first: bool) {
+    fn refresh_new_session(&mut self) {
         let remote = if self.workspace_local_roots() { None } else { self.workspace_source_label() };
         let (Some(state), Some(overlay)) = (&mut self.new_session, &mut self.overlay) else { return };
-        let initial = first && state.page == Page::Options && overlay.selected_value() == DIRECTORY;
         state.refresh_pending = false;
-        overlay.refresh_value_menu(state.overlay(None, remote.as_deref()), initial);
+        overlay.refresh_value_menu(state.overlay(None, remote.as_deref()));
         self.dirty = true;
     }
 
@@ -500,11 +454,10 @@ impl UiLoop {
         if self.overlay.as_ref().is_none_or(|overlay| !overlay.in_scope(SCOPE)) { self.cancel_closed_new_session(); return; }
         if self.new_session.as_ref().is_some_and(|state| state.refresh_pending && !matches!(state.page, Page::Path | Page::ModelId))
             && self.overlay.as_ref().is_some_and(|overlay| !overlay.detail_open()) {
-            self.refresh_new_session(false);
+            self.refresh_new_session();
         }
         let Some(result) = self.terminals.poll_new_session_options() else { return; };
         let state = self.new_session.as_mut().expect("new options active");
-        let was_ready = state.options.is_some();
         match result.and_then(|mut options| {
             if options.models.as_ref().is_some_and(|models| models.validate().is_err()) {
                 options.models = Some(NewModels { status: NewModelsStatus::Unavailable("Invalid model catalog".into()),
@@ -528,23 +481,23 @@ impl UiLoop {
         let page = state.page;
         if matches!(page, Page::Path | Page::ModelId) || self.overlay.as_ref().is_some_and(Overlay::detail_open) {
             self.new_session.as_mut().expect("active options").refresh_pending=true;
-        } else { self.refresh_new_session(!was_ready); }
+        } else { self.refresh_new_session(); }
     }
 
     fn read_new_directory(&mut self, directory: Option<PathBuf>) {
         let Some(state) = self.new_session.as_mut() else { return; };
+        state.page = Page::Options;
         match self.terminals.begin_new_session_options(&state.offer, directory.as_deref()) {
             Ok(true) => {
                 state.options = None;
                 state.directory = directory;
                 state.prompt = None;
                 state.notice.clear();
-                state.page = Page::Options;
             }
             Ok(false) => { state.options = None; state.notice = "This workspace no longer offers start options".into(); }
-            Err(error) => { state.options = None; state.notice = error; state.page = Page::Options; }
+            Err(error) => { state.options = None; state.notice = error; }
         }
-        self.show_new_session(None);
+        self.show_new_session(Some(DIRECTORY));
     }
 
     pub(super) fn new_session_back(&mut self) {
@@ -570,7 +523,12 @@ impl UiLoop {
             Page::Effort => { state.page = Page::Options; "new-efforts" },
             Page::Locations => { state.page = Page::Options; DIRECTORY },
         };
-        self.show_new_session(Some(selected));
+        if let Some(parent) = self.overlay.as_mut().and_then(Overlay::take_parent) {
+            self.overlay = Some(parent);
+            self.dirty = true;
+        } else {
+            self.show_new_session(Some(selected));
+        }
     }
 
     pub(super) fn new_session_confirm(&mut self, value: &str) {
@@ -580,24 +538,28 @@ impl UiLoop {
             self.read_new_directory(Some(PathBuf::from(path))); return;
         }
         if let Some(model) = value.strip_prefix(MODEL_ID).filter(|_| state.page == Page::ModelId) {
-            state.model_draft = model.to_owned();
             match NewModels::validate_native_model_id(model) {
-                Ok(()) => { state.model = Some(model.to_owned()); state.model_unlisted = true; state.sdk_model = None; state.reasoning = None;
-                    state.page = Page::Options; state.notice.clear(); },
-                Err(reason) => { state.notice = reason; },
+                Ok(()) => {
+                    state.model = Some(model.to_owned()); state.model_unlisted = true; state.sdk_model = None; state.reasoning = None;
+                    state.page = Page::Options; state.notice.clear();
+                    self.show_new_session(Some("new-models"));
+                }
+                Err(reason) => {
+                    if let Some(overlay) = self.overlay.as_mut() { overlay.input_notice(reason); }
+                    self.dirty = true;
+                }
             }
-            self.show_new_session(None); return;
+            return;
         }
+        let from = state.page;
         match value {
             DIRECTORY => state.page = Page::Locations,
+            "new-keep" => state.page = Page::Options,
             "new-custom" => state.page = Page::Path,
             "new-prompts" => state.page = Page::Prompt,
             "new-modes" => state.page = Page::Mode,
             "new-models" => state.page = Page::Model,
-            "new-model-custom" if matches!(state.page, Page::Options | Page::Model) => {
-                    state.model_draft = state.model.clone().unwrap_or_default();
-                    state.notice.clear(); state.page = Page::ModelId;
-                },
+            "new-model-custom" if state.page == Page::Model => state.page = Page::ModelId,
             "new-efforts" if state.reasoning.is_some() || state.chosen_model().is_some_and(|model| !model.reasoning.is_empty()) => state.page = Page::Effort,
             "new-model-default" if state.page == Page::Model => {
                 state.model = None; state.model_unlisted = false; state.sdk_model = None; state.reasoning = None; state.page = Page::Options;
@@ -614,6 +576,8 @@ impl UiLoop {
                 let offer = state.offer.clone();
                 let label = state.label.clone();
                 let directory = state.directory.clone();
+                let opening = directory.as_ref().filter(|path| !path.as_os_str().is_empty())
+                    .map_or_else(|| format!("Starting {label}…"), |path| format!("Starting {label} in {}…", path.display()));
                 let group = state.group.clone();
                 let again = value.to_owned();
                 if !self.bind_admitted() || !self.making_admitted(move |ui| ui.new_session_confirm(&again)) { return; }
@@ -642,6 +606,8 @@ impl UiLoop {
                     self.begin_selection(SelectionTarget::New { bin, cwd: directory, launch: None });
                     if self.selection.is_none() {
                         self.pending_root_start = None;
+                    } else {
+                        self.transcript.show_status(&format!("{opening} · Esc cancels · Typed keys are held"));
                     }
                     return;
                 }
@@ -653,11 +619,17 @@ impl UiLoop {
                         self.overlay = None;
                         self.creating = true;
                         self.making.push_back(Instant::now());
-                        self.transcript.show_status(&format!("Starting {label}…"));
+                        self.transcript.show_status(&opening);
                         self.dirty = true;
                         return;
                     }
-                    Err(error) => { let state = self.new_session.as_mut().expect("active"); state.options = None; state.notice = error; }
+                    Err(error) => {
+                        let state = self.new_session.as_mut().expect("active");
+                        state.options = None;
+                        state.notice = error;
+                        self.show_new_session(None);
+                        return;
+                    }
                 }
             }
             _ if value.starts_with("new-location:") => {
@@ -701,7 +673,17 @@ impl UiLoop {
             }
             _ => return,
         }
-        self.show_new_session(None);
+        let selected = match (from, state.page) {
+            (Page::Model, Page::Options) => Some("new-models"),
+            (Page::Locations, Page::Options) => Some(DIRECTORY),
+            (Page::Prompt, Page::Options) => Some("new-prompts"),
+            (Page::Mode, Page::Options) => Some("new-modes"),
+            (Page::Effort, Page::Options) => Some("new-efforts"),
+            _ => None,
+        };
+        let parent = if matches!(state.page, Page::Path | Page::ModelId) { self.overlay.take() } else { None };
+        self.show_new_session(selected);
+        if let (Some(overlay), Some(parent)) = (&mut self.overlay, parent) { overlay.set_parent(parent); }
     }
 
     pub(super) fn finish_new_session_creation(&mut self, error: Option<&str>) {

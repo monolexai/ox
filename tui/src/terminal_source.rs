@@ -273,6 +273,8 @@ pub trait ChatSurface: Send {
 
     fn model_picker(&self) -> Option<String> { None }
 
+    fn shell_prefix(&self) -> Option<String> { None }
+
     fn command(&mut self, _id: u64, _line: String) -> Result<(), String> {
         Err("This provider does not offer Chat commands".into())
     }

@@ -1000,6 +1000,9 @@ impl Browser {
             .min(available)
             .max(1);
         let padding = usize::from(spec.horizontal_padding).min(width.saturating_sub(8) / 2);
+        if overlay.session_setup() {
+            return self.render_picker(overlay, width, height.max(1), 0, painted);
+        }
         if !self.view.summary.is_empty() {
             return self.render_picker(overlay, width, rows, padding, painted);
         }

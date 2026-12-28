@@ -31,7 +31,7 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.25.1"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "base64 0.22.1",
  "bitflags",
@@ -1631,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "lib-atomic-renderer"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "alacritty_terminal",
  "lib-theme",
@@ -1640,14 +1640,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "unicode-width",
  "web-time",
 ]
 
 [[package]]
 name = "lib-keybinding"
 version = "0.1.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "dirs",
  "lib-terminal-io",
@@ -1658,7 +1657,7 @@ dependencies = [
 [[package]]
 name = "lib-presentation"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "lib-theme",
  "serde",
@@ -1670,7 +1669,7 @@ dependencies = [
 [[package]]
 name = "lib-presentation-store"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "fs2",
  "lib-presentation",
@@ -1684,7 +1683,7 @@ dependencies = [
 [[package]]
 name = "lib-terminal-io"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "bitflags",
  "libc",
@@ -1698,7 +1697,7 @@ dependencies = [
 [[package]]
 name = "lib-terminal-path"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "lib-atomic-renderer",
  "serde",
@@ -1707,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "lib-theme"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "serde",
  "serde_json",
@@ -1716,7 +1715,7 @@ dependencies = [
 [[package]]
 name = "lib-tui-render"
 version = "0.1.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "lib-atomic-renderer",
  "lib-terminal-io",
@@ -1725,7 +1724,7 @@ dependencies = [
 [[package]]
 name = "lib-ui-package"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "serde",
  "serde_json",
@@ -3910,7 +3909,7 @@ dependencies = [
 [[package]]
 name = "vte"
 version = "0.15.0"
-source = "git+https://github.com/monolexai/presentation-contracts.git?rev=3db9692b93e17bd5ccd84d354db81fa3027366c0#3db9692b93e17bd5ccd84d354db81fa3027366c0"
+source = "git+https://github.com/monolexai/presentation-contracts.git?rev=9d8f506277f78a078c2418fd5ad30df124aeb717#9d8f506277f78a078c2418fd5ad30df124aeb717"
 dependencies = [
  "arrayvec",
  "bitflags",

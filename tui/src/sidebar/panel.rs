@@ -188,6 +188,7 @@ pub(crate) enum Request {
     Source { revision: u64, choice: String },
     OpenLastKnown { choice: String, label: String, machine: String, whole_machine: bool },
     Machines,
+    Conversations,
     CancelSource,
     SourcesView,
     Arrange,
@@ -2501,6 +2502,7 @@ impl SidebarPanel {
             }
             ListRow::Hosts { count, open } => self.line_cells(&disclosure(*open), "Other hosts", Style::Normal, &count.to_string(), None, lit),
             ListRow::More(hidden) => self.line_cells("  ", &format!("{hidden} more machines…"), Style::Dim, "", None, lit),
+            ListRow::Conversations => self.line_cells("  ", "Conversations at work…", Style::Normal, "", None, lit),
         }
     }
 
@@ -3522,7 +3524,7 @@ impl SidebarPanel {
             }
             SidebarKey::Right => match self.list.rows.get(at) {
                 Some(ListRow::Place { open: true, .. } | ListRow::Place { current: true, .. } | ListRow::Hosts { open: true, .. }) => { self.list_down(at); None }
-                Some(ListRow::Place { depth: 0, .. } | ListRow::Hosts { .. }) => return Some(self.list_open(transcript)),
+                Some(ListRow::Place { depth: 0, .. } | ListRow::Hosts { .. } | ListRow::Conversations) => return Some(self.list_open(transcript)),
                 _ => None,
             },
             SidebarKey::Open => return Some(self.list_open(transcript)),
@@ -3555,6 +3557,7 @@ impl SidebarPanel {
         let request = match row {
             ListRow::Hosts { open, .. } => { self.fold_hosts(!open); None }
             ListRow::More(_) => Some(Request::Machines),
+            ListRow::Conversations => Some(Request::Conversations),
             ListRow::Place { pending: true, .. } => None,
             ListRow::Place { open, current, .. } if switching && (open || current) => Some(Request::CancelSource),
             ListRow::Place { current: true, .. } => None,
@@ -3613,6 +3616,7 @@ impl SidebarPanel {
     fn list_menu(&self, at: usize) -> Request {
         match self.list.rows.get(at) {
             Some(ListRow::Place { id, .. }) => self.place_menu(id),
+            Some(ListRow::Conversations) => Request::Conversations,
             _ => Request::Machines,
         }
     }
@@ -3622,6 +3626,7 @@ impl SidebarPanel {
         match row {
             ListRow::Hosts { count, open } => format!("Other hosts{sep}{count}{sep}{}", if *open { "← folds" } else { "→ unfolds" }),
             ListRow::More(hidden) => format!("{hidden} more machines{sep}⏎ lists them"),
+            ListRow::Conversations => format!("Conversations at work{sep}⏎ lists them by repository"),
             ListRow::Place { label, pending: true, .. } => format!("{label}{sep}Connecting…{sep}Esc cancels"),
             ListRow::Place { id, label, current, offline, .. } => {
                 let tags = self.list.tags_of(id);

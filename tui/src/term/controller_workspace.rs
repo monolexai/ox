@@ -15,6 +15,7 @@ const TAG_RENAME: &str = "/workspace-tag-rename ";
 const TAG_FOLD_OTHERS: &str = "/workspace-tag-fold-others ";
 const SYNC_TAGS: &str = "/workspace-tags-sync";
 const SYNC_PROJECTS: &str = "/workspace-projects-sync";
+const CONVERSATIONS: &str = "Conversations at work";
 const WS_NEW: &str = "/workspace-ws-new";
 const WS_NEW_INPUT: &str = "/workspace-ws-new ";
 const LOCAL_DEVICE: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
@@ -79,6 +80,7 @@ pub(super) struct State {
     landing: Option<Role>,
     port: Option<(String, String)>,
     by_project: bool,
+    conversations: Option<std::sync::mpsc::Receiver<String>>,
     pub(super) view: Arranged,
     tag_status: String,
     held_choice: Option<(u64, String)>,
@@ -707,6 +709,17 @@ impl UiLoop {
                 self.workspace_source_command(OPEN);
                 self.refocus_sidebar = true;
             }
+            Asked::Conversations => {
+                if self.workspace_sources.conversations.is_none() {
+                    self.workspace_sources.conversations = self.workspace_sources.provider.as_ref()
+                        .and_then(|provider| provider.project_conversations());
+                }
+                let message = if self.workspace_sources.conversations.is_some() { "Reading conversations…" }
+                    else { "Conversations are unavailable." };
+                self.overlay = Some(Overlay::reader(CONVERSATIONS, message).scoped_to(CONVERSATIONS));
+                self.sides.focus(None);
+                self.refocus_sidebar = true;
+            }
             Asked::CancelSource => self.cancel_pending_source(),
             Asked::SourcesView => {
                 let tags = self.workspace_tags().is_some();
@@ -809,6 +822,20 @@ impl UiLoop {
         }
     }
     pub(super) fn poll_workspace_sources(&mut self) {
+        if let Some(read) = &self.workspace_sources.conversations {
+            let answer = match read.try_recv() {
+                Ok(text) => Some(text),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("The conversation list did not arrive.".into()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(text) = answer {
+                self.workspace_sources.conversations = None;
+                if let Some(overlay) = self.overlay.as_mut().filter(|o| o.in_scope(CONVERSATIONS)) {
+                    overlay.child_reader_text(text);
+                    self.dirty = true;
+                }
+            }
+        }
         if !self.workspace_busy() {
             if let Some((request, bundle)) = self.workspace_sources.held_adoption.take() {
                 if let Err((reason, bundle)) = self.adopt_workspace_source(&request, bundle) {

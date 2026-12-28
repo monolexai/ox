@@ -183,6 +183,7 @@ pub(super) struct Bound {
     pub(super) commands: super::provider_commands::State,
     pub(super) handoff: canonical_core::terminal::Handoff,
     last_reading: Option<(canonical_core::terminal::InputState, Option<canonical_core::terminal::NativeKind>)>,
+    terminal_draft: bool,
     surface_later: Option<(String, canonical_core::terminal::Observation)>,
     asked_at: Option<Instant>,
     pub(super) stored: bool,
@@ -285,6 +286,7 @@ impl Bound {
             commands: Default::default(),
             handoff: Default::default(),
             last_reading: None,
+            terminal_draft: false,
             surface_later: None,
             asked_at: None,
             stored,
@@ -356,6 +358,24 @@ impl Bound {
 
     fn parks(&self) -> bool {
         self.submitted.is_some() || !self.queued.is_empty() || self.commands.native.settling() || self.commands.running()
+    }
+
+    pub(super) fn shell_line(&self, line: &str) -> bool {
+        self.chat.shell_prefix().is_some_and(|prefix| line.starts_with(&prefix))
+    }
+
+    pub(super) fn shell_waits(&self) -> bool {
+        self.terminal_draft || self.submitted.is_some() || !self.queued.is_empty() || self.commands.native.settling()
+            || self.live.as_ref().is_some_and(|live| live["state"] == "streaming")
+    }
+
+    fn observe_draft(&mut self, observation: &canonical_core::terminal::Observation) {
+        use canonical_core::terminal::{InputState, NativeKind};
+        if observation.native_kind == Some(NativeKind::Draft) {
+            self.terminal_draft = true;
+        } else if observation.state == InputState::Prompt {
+            self.terminal_draft = false;
+        }
     }
 
     fn take_interactions(&mut self, connected: bool, pending: Vec<crate::management::Attention>) {
@@ -810,6 +830,10 @@ impl UiLoop {
                         failed = parked.commands.native.settle_parked(id, &selector, result).or(failed),
                     ChatUpdate::SdkControl { id, association, result } =>
                         failed = parked.commands.native.settle_parked(id, &association.logical_selector, result).or(failed),
+                    ChatUpdate::Live(live) => parked.live = live,
+                    ChatUpdate::InputSurface { selector, observation }
+                        if parked.link.as_ref().and_then(|link| link.selector.as_deref()) == Some(&selector) =>
+                        parked.observe_draft(&observation),
                     ChatUpdate::Controls { catalog, .. } => parked.commands.native.list_parked(catalog),
                     ChatUpdate::SessionControl { selector, snapshot, .. } => {
                         if let Some(pending) = snapshot.known_pending() { parked.interactions.canonical_pending(pending, snapshot.parts.pending.complete); }
@@ -858,7 +882,10 @@ impl UiLoop {
             parked.commands.settle_overdue(now);
             for (line, _) in parked.send_named_controls(now) { parked.commands.queue(line); }
             let failed = failed.or_else(|| parked.send_next_control().and_then(Result::err).map(|(reason, _)| reason));
-            let told = parked.commands.send_parked(parked.chat.as_mut()).or(told);
+            let waiting = parked.commands.shell_queued(parked.chat.as_ref()) && (parked.shell_waits()
+                || self.sidebar.as_ref().and_then(|panel| panel.tree().session(&parked.session))
+                    .is_some_and(|row| row.mark == crate::sidebar::model::Mark::Working));
+            let told = if waiting { told } else { parked.commands.send_parked(parked.chat.as_mut()).or(told) };
             if let Some(reason) = failed.as_ref().or(told.as_ref()) {
                 self.transcript.show_status(&format!("In another chat · {}", reason_words(reason)));
                 self.dirty = true;
@@ -1624,6 +1651,7 @@ impl UiLoop {
         self.poll_resume_prompt();
         self.send_waiting_controls();
         self.send_queued_prompt();
+        self.send_waiting_shell();
         self.request_bound_commands();
         let Some(bound) = self.bound.as_mut() else {
             return;
@@ -2393,6 +2421,7 @@ impl UiLoop {
         let Some(bound) = self.bound.as_mut() else { return };
         if bound.stored || bound.link.as_ref().and_then(|link| link.selector.as_deref()) != Some(selector) { return; }
         if bound.link.as_ref().is_some_and(|link| link.state == crate::terminal_source::LINK_RECORDED_HISTORY) { return; }
+        bound.observe_draft(&observation);
         bound.surface_later = None;
         let certain = observation.state == canonical_core::terminal::InputState::Native
             && matches!(observation.native_kind, Some(canonical_core::terminal::NativeKind::Approval
@@ -2609,7 +2638,7 @@ impl UiLoop {
         }
         let prompt = self.bound.as_mut().unwrap().resume_prompt.take().unwrap();
         self.hold_active = false;
-        if prompt.text.trim_start().starts_with('/') {
+        if prompt.text.trim_start().starts_with('/') || self.bound.as_ref().is_some_and(|bound| bound.shell_line(&prompt.text)) {
             let editor = self.input.submission_text().trim() == prompt.text.trim();
             self.bound_command(&prompt.text, editor);
         }

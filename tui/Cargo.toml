@@ -27,7 +27,7 @@ work-model-design = ["work-model"]
 [dependencies]
 monolex-model-core = { git = "https://github.com/monolexai/monolex-model.git", rev = "069b723bf2783c8b027ef7dbf9ccff78d904f756", optional = true }
 
-lib-ui-package = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
+lib-ui-package = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
 sha2 = "0.10"
 canonical-core = { git = "https://github.com/monolexai/canonical-core.git", rev = "d97c03e046e2fc9fd39d6024a0ef9a7570f1b7e0" }
 base64 = "=0.22.1"
@@ -37,20 +37,20 @@ unicode-segmentation = "=1.13.3"
 vte = "=0.15.0"
 zeroize = "1.9.0"
 emojis = "0.9.0"
-lib-terminal-io = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
+lib-terminal-io = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
 ox-protocol = { path = "../protocol" }
 ox-session-markdown = { path = "../session-markdown" }
 ox-output = { path = "../output" }
 ox-resources = { path = "../resources" }
 ox-status = { path = "../status" }
-lib-theme = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-lib-presentation-store = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-lib-presentation = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
+lib-theme = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+lib-presentation-store = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+lib-presentation = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
 regex = "1.11.1"
-lib-tui-render = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-lib-atomic-renderer = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-lib-keybinding = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-lib-terminal-path = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
+lib-tui-render = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+lib-atomic-renderer = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+lib-keybinding = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+lib-terminal-path = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
 notify = "8.2"
 serde.workspace = true
 serde_json.workspace = true

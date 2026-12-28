@@ -127,7 +127,7 @@ impl Browser {
         }
     }
 
-    fn picker_footer(&self, canvas: &mut Canvas, selected: Option<&BrowserRow>, x: usize, y: usize, width: usize) {
+    fn picker_footer(&self, canvas: &mut Canvas, selected: Option<&BrowserRow>, x: usize, y: usize, width: usize, setup: bool) {
         let end = x+width;
         let mut at = x;
         let alternate = match self.state.focus {
@@ -195,7 +195,9 @@ impl Browser {
             }
             let back = if at+cells(back)<=end {back} else {"Esc"};
             if at+cells(back)<=end {
-                let help = if at+cells(back)+26<=end {format!("↑↓ Move  Ctrl+B Layout  {back}")} else {back.to_owned()};
+                let help = if at+cells(back)+26<=end && (!setup || canvas.hits.iter().any(|hit| hit.target == BrowserTarget::ToggleLayout)) {
+                    format!("↑↓ Move  Ctrl+B Layout  {back}")
+                } else if setup && at+cells(back)+9<=end { format!("↑↓ Move  {back}") } else { back.to_owned() };
                 canvas.put_painted(end-cells(&help), y, presentation::hint(&help));
             }
         }
@@ -225,15 +227,21 @@ impl Browser {
         let selected = focus.map(|index| batch[index]);
         let count = batch.iter().filter(|row| !row.divider && !row.always).count();
         let inner = width - 2 * pad;
-        let wide = width >= 96 && rows >= 17;
+        let setup = overlay.session_setup();
+        let folders = setup && self.view.columns.iter().any(|column| column.id == "path");
+        let wide = width >= 96 && rows >= 17 && (!setup || self.state.mode == LayoutMode::Browser);
         let list = if wide { (inner * 58 / 100).max(51) } else { inner };
+        let line = usize::from(setup && rows >= 10);
+        if line > 0 {
+            canvas.put_style(0, 0, width, &crate::glyphs::pick("─", "─", "-").repeat(width), Style::Border, false, false);
+        }
         let scope = rows >= 6;
-        let title = rows >= 9;
+        let title = rows >= 9 || setup && rows >= 4;
         let facets = rows >= 11 && inner>=24 && (!self.view.categories.is_empty() || !self.view.filters.is_empty());
         let next_lines = if rows>=8 && cells(&self.view.summary)+3+cells(&self.view.next)>inner {
             wrapped(&self.view.next,inner,rows.saturating_sub(10).max(1))
         } else {Vec::new()};
-        let query_y = usize::from(title) + usize::from(scope) + next_lines.len();
+        let query_y = line + usize::from(title) + usize::from(scope) + next_lines.len();
         let heading = rows >= 10 && inner >= 38;
         let top = query_y + usize::from(rows >= 3) + usize::from(facets) + usize::from(heading);
         let model = overlay.kind == Kind::Model;
@@ -243,12 +251,22 @@ impl Browser {
             .and_then(|(index, first)| index.checked_sub(first))
             .filter(|&row| row < self.state.capacity.get())
             .map_or(1, |row| row + 1);
-        let note = if rows>=5 && (!model || rows>=9 || !self.view.status.is_empty()) {
+        let note = if setup && rows >= 6 {
+            let mut lines = vec![fit(&self.view.status, inner)];
+            if rows >= 9 {
+                let description = selected.map(|row| {
+                    let id = field(&self.view, row, "model");
+                    if id.is_empty() { self.described(row) } else { format!("{} / {id}", row.category) }
+                }).unwrap_or_default();
+                lines.insert(0, compact(&description, inner));
+            }
+            lines
+        } else if rows>=5 && (!model || rows>=9 || !self.view.status.is_empty()) {
             let room = rows.saturating_sub(top+controls+keep);
             let note = self.note(selected,inner);
             wrapped(&note,inner,room.min(if self.view.status.is_empty() {2} else {4}))
         } else { Vec::new() };
-        let rule = rows>=14 && top+controls+note.len()+keep.max(3)<rows;
+        let rule = rows>=14 && (setup || top+controls+note.len()+keep.max(3)<rows);
         let foot = controls + note.len() + usize::from(rule);
         let end = rows.saturating_sub(foot);
         let space = end.saturating_sub(top);
@@ -258,14 +276,14 @@ impl Browser {
             let layout = if self.state.mode == LayoutMode::Browser { "[Compact]" } else { "[Browse]" };
             let heading = if self.view.context.is_empty() { overlay.title.clone() }
                 else { format!("{} · {}", overlay.title, self.view.context) };
-            let size = if inner >= 35 && cells(&heading) + 1 + cells(layout) <= inner { cells(layout) } else { 0 };
+            let size = if (!setup || width >= 96 && rows >= 17) && inner >= 35 && cells(&heading) + 1 + cells(layout) <= inner { cells(layout) } else { 0 };
             let room = if size == 0 { inner } else { inner - size - 1 };
-            canvas.put_painted(pad, 0, styled(&compact(&heading, room), Style::Accent));
-            canvas.put(width-pad-size, 0, size, layout, Level::Secondary, self.state.focus==BrowserFocus::Layout, false);
-            canvas.hit(width-pad-size, 0, size, 1, BrowserTarget::ToggleLayout);
+            canvas.put_painted(pad, line, styled(&compact(&heading, room), Style::Accent));
+            canvas.put(width-pad-size, line, size, layout, Level::Secondary, self.state.focus==BrowserFocus::Layout, false);
+            canvas.hit(width-pad-size, line, size, 1, BrowserTarget::ToggleLayout);
         }
         if scope {
-            let y=usize::from(title);
+            let y=line+usize::from(title);
             let extra=cells(&self.view.next);
             let available=if !next_lines.is_empty() || extra==0 {inner} else {inner.saturating_sub((extra+3).min(inner/2))};
             let now=compact(&self.view.summary, available);
@@ -285,7 +303,9 @@ impl Browser {
             let room = inner.saturating_sub(cells(&counter) + 1);
             let query = tail(&self.state.query, room.saturating_sub(3));
             canvas.put_style(pad, query_y, 2, "> ", Style::Accent, false, true);
-            if room > 2 {
+            if setup && query.is_empty() && room > 2 {
+                canvas.put(pad + 2, query_y, room - 2, "Type to filter", Level::Secondary, false, false);
+            } else if room > 2 {
                 canvas.put(pad + 2, query_y, room - 2, &query, Level::Primary, false, true);
             }
             canvas.hit(pad, query_y, room, 1, BrowserTarget::Query);
@@ -295,7 +315,7 @@ impl Browser {
             }
         }
         if facets { self.render_facets(&mut canvas, pad, query_y + 1, inner, true); }
-        let state_w = if list >= 62 { 19 } else if list >= 34 { 13 }
+        let state_w = if folders && list >= 44 { list / 2 } else if list >= 62 { 19 } else if list >= 34 { 13 }
             else if model {list.saturating_sub(14).min(4)} else { list.saturating_sub(13).min(8) };
         let source_w = if list >= 45 && self.view.columns.iter().any(|c| c.id == "provider") { 14 }
             else if list >= 39 && matches!(overlay.kind, Kind::Login | Kind::Logout) { 11 } else { 0 };
@@ -314,7 +334,7 @@ impl Browser {
                     s
                 }
             };
-            let noun = match overlay.kind { Kind::Model => "Model", Kind::Login | Kind::Logout => "Connection", _ => "Choice" };
+            let noun = match overlay.kind { _ if folders => "Folder", _ if setup => "Model", Kind::Model => "Model", Kind::Login | Kind::Logout => "Connection", _ => "Choice" };
             canvas.put_painted(pad+2, y, hdr_cell(noun, label_w.saturating_sub(3)));
             let source = if self.view.columns.iter().any(|c|c.id=="models") {"Models"}
                 else if self.view.columns.iter().any(|c|c.id=="provider") {"Source"} else {"Method"};
@@ -331,7 +351,9 @@ impl Browser {
             if state_w > 0 {
                 let off = if show_div && state_w >= 6 { 2 } else { 0 };
                 if off > 0 { canvas.put_style(pad + list - state_w, y, 2, col_div, Style::Border, false, false); }
-                let state_label = self.view.columns.iter().find(|column|column.id=="state").map_or("State",|column|column.label.as_str());
+                let state_label = if folders && list >= 44 { "Path" } else {
+                    self.view.columns.iter().find(|column|column.id=="state").map_or("State",|column|column.label.as_str())
+                };
                 canvas.put_painted(pad + list - state_w + off, y, hdr_cell(state_label, state_w - off));
             }
         }
@@ -397,10 +419,12 @@ impl Browser {
                 if muted {Level::Secondary} else {Level::Primary}, chosen, chosen);
             if !row.always {
                 let mut state = mark(&self.view, row);
+                let path = field(&self.view, row, "path");
                 let state_off = if show_div && state_w >= 6 { 2 } else { 0 };
                 let state_room = state_w.saturating_sub(state_off);
                 if cells(&state)>state_room { state=state.replace("Current","Now").replace("Default","Def").replace(" · "," "); }
-                if state.is_empty() && row.cells.is_empty() { state.clone_from(&row.primary); }
+                if folders && list >= 44 { state.clear(); }
+                if !setup && state.is_empty() && row.cells.is_empty() { state.clone_from(&row.primary); }
                 if state_room < 8 { state=state.replace("Current","Now").replace("Running","Up").replace("No answer","Offline"); }
                 if source_w > 0 {
                     let off = if show_div && source_w >= 6 { 2 } else { 0 };
@@ -422,7 +446,9 @@ impl Browser {
                 if state_w > 0 {
                     if state_off > 0 { canvas.put_style(pad + list - state_w, y, 2, col_div, Style::Border, chosen, false); }
                     let w = state_w - state_off;
-                    let state_padded = super::pad(&fit(&state, w), w);
+                    let state_padded = if folders && !path.is_empty() && list >= 44 {
+                        super::pad(&compact(path, w), w)
+                    } else { super::pad(&fit(&state, w), w) };
                     if painted {
                         canvas.put_painted(
                             pad + list - state_w + state_off,
@@ -435,6 +461,10 @@ impl Browser {
                 }
             }
             let target = BrowserTarget::Row(row.id.clone());
+            if setup {
+                canvas.hit(pad, y, list, 1, target);
+                continue;
+            }
             for fragment in &canvas.rows[y] {
                 if fragment.x<pad || fragment.x>=pad+list {continue;}
                 let occupied = cells(fragment.text.trim_end());
@@ -459,7 +489,7 @@ impl Browser {
                 self.shortcuts(&mut canvas, row, pad, rows-2, inner);
             }
         }
-        self.picker_footer(&mut canvas, selected, pad, rows-1, inner);
+        self.picker_footer(&mut canvas, selected, pad, rows-1, inner, setup);
         self.remember_focus(&canvas);
         canvas.finish(painted)
     }

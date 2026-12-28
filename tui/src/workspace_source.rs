@@ -137,6 +137,7 @@ pub trait Provider: Send {
     fn set_wake(&mut self, _wake: Wake) {}
     fn tags(&self) -> Option<TagCatalog> { None }
     fn projects(&self) -> Option<TagCatalog> { None }
+    fn project_conversations(&self) -> Option<std::sync::mpsc::Receiver<String>> { None }
     fn read_projects(&mut self) {}
     fn tag(&mut self, _request: TagRequest) -> Result<(), String> { Err("Workspace tags are not available".into()) }
     fn sync_row(&self, _projects: bool) -> Option<SyncRow> { None }

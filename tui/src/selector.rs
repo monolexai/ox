@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const SEARCH_PROMPT: &str = "> ";
+pub(crate) const NEW_OPTIONS: &str = "new-session-options";
+pub(crate) const NEW_START: &str = "new-runtime-start";
+pub(crate) const NEW_SETUP: &str = "new-runtime-setup";
 
 pub(crate) fn input_tail(value: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
@@ -163,7 +166,6 @@ pub struct Overlay {
     input_native: bool,
     menu_values: bool,
     editorial_menu: bool,
-    path_descriptions: bool,
     headings: (&'static str, &'static str),
     interaction_scope: Option<&'static str>,
     searched: Option<String>,
@@ -227,6 +229,12 @@ impl Overlay {
         self.index += next.unwrap_or(0);
     }
     pub(crate) fn detail_open(&self) -> bool { self.detail.is_some() }
+
+    pub(crate) fn reader(title: &str, text: &str) -> Self {
+        let mut overlay = Self::new(title, Kind::Search, Vec::new(), "");
+        overlay.detail = Some(crate::ui::detail::Detail::reader(format!("{title} · Read-only"), text));
+        overlay
+    }
 
     pub(crate) fn child_reader(title: &str) -> Self {
         let mut overlay = Self::value_menu(title, Vec::new());
@@ -414,17 +422,17 @@ impl Overlay {
             .or_else(|| shown.iter().position(|row| !row.value.is_empty())).unwrap_or(0);
     }
 
-    pub(crate) fn refresh_value_menu(&mut self, mut next: Self, initial: bool) {
+    pub(crate) fn refresh_value_menu(&mut self, mut next: Self) {
         if let Some(browser) = next.browser.take() {
             self.title = next.title;
-            self.replace_browser(browser.view);
-        } else {
-            if !initial || !self.filter.is_empty() {
-                let selected = self.selected_value();
-                next.filter = std::mem::take(&mut self.filter);
-                next.index = 0;
-                next.select_value(&selected);
+            if self.browser_view() != Some(&browser.view) {
+                self.replace_browser(browser.view);
             }
+        } else {
+            let selected = self.selected_value();
+            next.filter = std::mem::take(&mut self.filter);
+            next.index = self.index.min(next.filtered().len().saturating_sub(1));
+            next.select_value(&selected);
             *self = next;
         }
     }
@@ -749,7 +757,8 @@ impl Overlay {
         overlay
     }
 
-    pub(crate) fn path_descriptions(mut self) -> Self { self.path_descriptions = true; self }
+    pub(crate) fn session_setup(&self) -> bool { self.in_scope(NEW_OPTIONS) || self.in_scope(NEW_START) }
+    pub(crate) fn new_runtime_setup(&self) -> bool { self.in_scope(NEW_SETUP) }
 
     pub(crate) fn headed(mut self, headings: (&'static str, &'static str)) -> Self { self.headings = headings; self }
 
@@ -770,6 +779,8 @@ impl Overlay {
 
     #[must_use]
     pub fn native_input(mut self) -> Self { self.input_native = true; self }
+
+    pub(crate) fn input_notice(&mut self, notice: String) { self.input_hint = notice; }
 
     #[must_use]
     pub fn stop_root(name: &str, socket: &str) -> Self {
@@ -982,7 +993,6 @@ impl Overlay {
             input_allow_empty: false,
             input_native: false,
             menu_values: false,
-            path_descriptions: false,
             headings: ("Option", "Value"),
             interaction_scope: None,
             searched: None,
@@ -1131,7 +1141,11 @@ impl Overlay {
 
     #[must_use]
     pub fn view(&self, width: usize, height: usize) -> OverlayView {
-        if let Some(detail) = &self.detail { return detail.view(width, height); }
+        if let Some(detail) = &self.detail {
+            let mut view = detail.view(width, height);
+            if self.session_setup() { view.lines.resize(height, String::new()); }
+            return view;
+        }
         if let Some((rows, offset)) = &self.native_rows {
             let capacity = height.saturating_sub(3);
             let start = (*offset).min(rows.len().saturating_sub(capacity.max(1)));
@@ -1141,6 +1155,7 @@ impl Overlay {
             return OverlayView { lines, ..OverlayView::default() };
         }
         if let Some(browser) = &self.browser { return browser.render(self, width, height, false); }
+        if self.session_setup() { return self.setup_view(width.max(1), height); }
         if self.kind == Kind::RuntimeSetup { return self.runtime_setup_view(width.max(1), height); }
         if self.kind == Kind::RuntimePlugins { return self.runtime_plugins_view(width.max(1), height); }
         if self.kind == Kind::Runtimes { return self.runtimes_view(width.max(1), height); }
@@ -1382,6 +1397,57 @@ impl Overlay {
         }
     }
 
+    fn setup_view(&self, width: usize, height: usize) -> OverlayView {
+        let mut view = OverlayView::default();
+        if height == 0 { return view; }
+        let editing = self.kind == Kind::Input;
+        let filtered = self.filtered();
+        let selected = filtered.get(self.index);
+        if height >= 10 { push_border(&mut view.lines, &mut view.border_rows, width); }
+        if height >= 3 { view.lines.push(presentation::fit_cell(&self.title, width)); }
+        if height >= 7 || editing {
+            let value = self.filter.replace('\n', " ↵ ").replace('\t', " ⇥ ");
+            let text = input_tail(&value, width.saturating_sub(3));
+            view.search_row = Some(view.lines.len());
+            view.search_col = Some((2 + cells(&text)).min(width - 1) as u16);
+            view.lines.push(if !editing && text.is_empty() { "  Type to filter".into() } else { format!("{SEARCH_PROMPT}{text}") });
+        }
+        let help = if editing { self.input_hint.as_str() }
+            else { selected.map_or("Clear the filter to see all choices.", |row| row.help.as_str()) };
+        let hint_rows = if height >= 13 { 3 } else if height >= 10 { 2 } else if height >= 5 { 1 } else { 0 };
+        let footer = height.saturating_sub(1);
+        let list_end = footer.saturating_sub(hint_rows);
+        if !editing && height > 1 {
+            self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, list_end + 1);
+            view.lines.resize(list_end, String::new());
+        }
+        let space = footer.saturating_sub(view.lines.len());
+        view.lines.extend(help_lines(help, width.saturating_sub(2)).into_iter().take(space).map(|line| format!("  {line}")));
+        if height >= 2 {
+            view.lines.resize(footer, String::new());
+            let enter = if editing { "Enter apply".into() } else {
+                selected.filter(|row| !row.status.is_empty()).map_or_else(String::new, |row| format!("Enter {}", row.status))
+            };
+            let clearing = !editing && !self.filter.is_empty();
+            let back = if clearing { "Esc clear" } else { "Esc back" };
+            let mut keys = Vec::new();
+            if !enter.is_empty() { keys.push(enter.as_str()); }
+            let movement = if editing { "Ctrl+U clear" } else { "↑↓ move" };
+            let mut extras = vec![movement];
+            if !editing && !clearing && self.index > 0 && self.items.first().is_some_and(|row| row.status == "start") {
+                extras.insert(0, "Home → Start");
+            }
+            extras.push("F1 details");
+            for key in extras {
+                if cells(&keys.join(" · ")) + cells(key) + cells(back) + 6 <= width { keys.push(key); }
+            }
+            keys.push(back);
+            view.lines.push(presentation::fit_cell(&keys.join(" · "), width));
+        }
+        view.lines.resize(height, String::new());
+        view
+    }
+
     fn has_search_input(&self) -> bool {
         self.in_scope(crate::browse::SESSION_PICKER) || self.kind == Kind::Settings && self.thinking_step < 2 || matches!(
             self.kind,
@@ -1607,7 +1673,9 @@ impl Overlay {
             self.kind,
             Kind::Resume | Kind::Trust | Kind::Confirm | Kind::StopRoot | Kind::Model
         ) && !(self.kind == Kind::Browse && filtered.iter().any(|item| item.root.is_some()));
-        let col_w = if use_table {
+        let col_w = if self.session_setup() && self.headings.0 == "Setting" && width >= 22 {
+            14.min(width.saturating_sub(12))
+        } else if use_table {
             table_column_width(&filtered, self.kind, width, rail_w)
         } else {
             0
@@ -1657,7 +1725,7 @@ impl Overlay {
                 } else if desc_raw.is_empty() {
                     out.push(truncate_cells(&format!("{mark}{rail_str}{left}{gap}"), width));
                 } else {
-                    let right = if self.path_descriptions && (desc_raw.starts_with('/') || desc_raw.starts_with("~/")) {
+                    let right = if self.session_setup() && (desc_raw.starts_with('/') || desc_raw.starts_with("~/")) {
                         input_tail(desc_raw, right_w)
                     } else {
                         presentation::fit_cell(desc_raw, right_w)
@@ -1802,7 +1870,7 @@ impl Overlay {
         } else if matches!(self.kind, Kind::Help | Kind::Menu) && item.description.is_empty() {
             format!("{mark}{}", item.label)
         } else {
-            let description = if self.path_descriptions && (item.description.starts_with('/') || item.description.starts_with("~/")) {
+            let description = if self.session_setup() && (item.description.starts_with('/') || item.description.starts_with("~/")) {
                 input_tail(&item.description, width.saturating_sub(cells(mark) + cells(prefix) + cells(&item.label) + 2))
             } else { item.description.clone() };
             format!(
@@ -2016,6 +2084,10 @@ impl Overlay {
             }
             KeyCode::Char('s') if ctrl && !matches!(self.kind, Kind::Resume | Kind::Help | Kind::Menu) => {
                 self.confirm(true)
+            }
+            KeyCode::Esc if self.session_setup() && !self.filter.is_empty() => {
+                self.rebuild_keeping_selection(|overlay| overlay.filter.clear());
+                OverlayAction::Redraw
             }
             KeyCode::Esc => OverlayAction::Cancel,
             KeyCode::Char('x') if ctrl && matches!(self.kind, Kind::Tree | Kind::Fork { .. }) => {

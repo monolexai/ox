@@ -877,11 +877,12 @@ pub fn handle_input(
                 .show_warning("Bash is busy. Esc cancels the active command.");
             return Ok(Action::Done);
         }
-        transcript.paint_user_bash(&command, excluded);
-        transcript.bash_running = true;
         if tty {
             client.send(bash_rpc(&command, excluded))?;
-        } else {
+        }
+        transcript.paint_user_bash(&command, excluded);
+        transcript.bash_running = true;
+        if !tty {
             request(client, transcript, bash_rpc(&command, excluded))?;
         }
         return Ok(Action::Done);
@@ -1840,6 +1841,9 @@ pub fn apply_setting_rpc(
     id: &str,
     value: &str,
 ) -> Result<(), String> {
+    if id == "second-window" && client.is_observing() {
+        return Err("Change access for additional windows in the first OX window.".into());
+    }
     if id == "resume-rename" {
         return crate::session_commands::rename_selected(client, transcript, value);
     }

@@ -22,5 +22,5 @@ all = "warn"
 pedantic = "warn"
 
 [patch.crates-io]
-alacritty_terminal = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
-vte = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "3db9692b93e17bd5ccd84d354db81fa3027366c0" }
+alacritty_terminal = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
+vte = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }

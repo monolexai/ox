@@ -2455,7 +2455,7 @@ impl UiLoop {
             cwd: self.bound.as_ref().and_then(|bound| bound.path.clone()),
             status: self.bound_status(),
             selection: self.model_label(),
-            delivery_notice:self.delivery_failure_notice(),
+            delivery_notice:self.delivery_failure_notice().or_else(|| self.shell_notice()),
             shown: self.shown_words(),
             notes: self.note_paint(),
         }
@@ -5121,7 +5121,7 @@ impl UiLoop {
                 #[cfg(not(feature = "work-model"))]
                 let _ = (anchor, act);
             }
-            Some(request @ (Request::Source { .. } | Request::OpenLastKnown { .. } | Request::Machines | Request::CancelSource | Request::SourcesView
+            Some(request @ (Request::Source { .. } | Request::OpenLastKnown { .. } | Request::Machines | Request::Conversations | Request::CancelSource | Request::SourcesView
                 | Request::Arrange | Request::WorkspaceMenu { .. } | Request::TagMenu { .. } | Request::MachineMenu { .. } | Request::MoveMachine { .. })) => {
                 self.sidebar_source_request(request);
             }
@@ -6607,7 +6607,9 @@ impl UiLoop {
             else if let Some(current) = self.terminals.runtime_manage() { list = current; }
         }
         let mut overlay = Overlay::runtimes(list, at.clone());
-        if at.is_some() || self.overlay.as_ref().is_some_and(|overlay| overlay.in_scope(new_controller::LAUNCHER_SCOPE)) {
+        let from_new = self.overlay.as_ref().is_some_and(|overlay| overlay.in_scope(new_controller::LAUNCHER_SCOPE));
+        if from_new { overlay = overlay.scoped_to(crate::selector::NEW_SETUP); }
+        if at.is_some() || from_new {
             if let Some(previous) = self.overlay.take() { overlay.set_parent(previous); }
         }
         self.overlay = Some(overlay);
@@ -6699,6 +6701,9 @@ impl UiLoop {
             RuntimeManageAct::AdapterDetails { plugin } => {
                 let previous = self.overlay.take();
                 self.open_runtime_plugins();
+                if previous.as_ref().is_some_and(Overlay::new_runtime_setup) {
+                    self.overlay = self.overlay.take().map(|overlay| overlay.scoped_to(crate::selector::NEW_SETUP));
+                }
                 match self.overlay.as_mut() {
                     Some(overlay) => {
                         overlay.show_runtime_plugin(&plugin);
@@ -6711,6 +6716,9 @@ impl UiLoop {
                 let previous = self.overlay.take();
                 let opened = self.open_runtime_setup(crate::runtime_setup::RuntimeSetupRequest::Open {
                     runtime: Some(runtime), selected: None, role: None });
+                if opened && previous.as_ref().is_some_and(Overlay::new_runtime_setup) {
+                    self.overlay = self.overlay.take().map(|overlay| overlay.scoped_to(crate::selector::NEW_SETUP));
+                }
                 if opened { self.runtimes_return = previous; }
                 else if self.overlay.is_none() { self.overlay = previous; }
             }

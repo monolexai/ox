@@ -88,7 +88,7 @@ impl Overlay {
         }
         if list.review.is_none() && !list.busy { self.runtime_review = None; }
         if self.runtimes.as_ref() == Some(&list) { return false; }
-        let reading = self.review().is_some_and(|review| review.state.is_empty());
+        let reading = !self.new_runtime_setup() && self.review().is_some_and(|review| review.state.is_empty());
         let selected = self.items.get(self.index).map(|item| item.value.clone());
         let shown = self.runtime_detail.clone();
         self.runtimes = Some(list);
@@ -246,7 +246,11 @@ impl Overlay {
         let mut more = false;
         let list_room = match row {
             Some(row) => {
-                if chrome[TITLE] > 0 { view.lines.push(truncate_cells(&format!("{} · {} · {}",row.label,row.state,list.machine),width)); }
+                if chrome[TITLE] > 0 {
+                    let title = if self.new_runtime_setup() { format!("New / Set up {} · {}", row.label, list.machine) }
+                        else { format!("{} · {} · {}",row.label,row.state,list.machine) };
+                    view.lines.push(truncate_cells(&title, width));
+                }
                 let text = self.wrapped(&row.lines, width);
                 let held = if left < 2 { 0 }
                     else { text.len().min(left - self.items.len().clamp(1, ACTION_ROWS).min(left - 1)) };
@@ -259,7 +263,11 @@ impl Overlay {
             }
             None => {
                 self.runtime_text.set((0, 0));
-                if chrome[TITLE] > 0 { view.lines.push(truncate_cells(&format!("Runtimes on {}", list.machine), width)); }
+                if chrome[TITLE] > 0 {
+                    let title = if self.new_runtime_setup() { format!("New / Set up a runtime · {}", list.machine) }
+                        else { format!("Runtimes on {}", list.machine) };
+                    view.lines.push(truncate_cells(&title, width));
+                }
                 if chrome[COUNT] > 0 {
                     let mut counts: Vec<(&str, usize)> = Vec::new();
                     for row in &list.rows {
@@ -285,8 +293,13 @@ impl Overlay {
             self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, list_room);
         }
         if chrome[BLANKS] > 1 { view.lines.push(String::new()); }
+        if self.new_runtime_setup() {
+            view.lines.resize(height.saturating_sub(chrome[FOOTER] + chrome[BORDERS] / 2), String::new());
+        }
         if chrome[FOOTER] > 0 {
             view.lines.push(truncate_cells(match (row.is_some(), more) {
+                (true, _) if self.new_runtime_setup() && width < 48 => "Enter select · r refresh · Esc back",
+                (true, false) if self.new_runtime_setup() => "↑↓ move · Enter select · r refresh · Esc back",
                 (true, true) => "Enter select · PgUp/PgDn more · r read again · Esc back",
                 (true, false) => "Enter select · r read again · Esc back",
                 (false, _) => "F1 details · Enter open · r refresh · Esc back",
@@ -303,7 +316,8 @@ impl Overlay {
         let bordered = height >= 10;
         let height = if bordered { height - 2 } else { height };
         if bordered { push_border(&mut view.lines, &mut view.border_rows, width); }
-        let title = crate::paint::wrap_words(&review.title, width);
+        let title = if self.new_runtime_setup() { vec![truncate_cells(&format!("New / {}", review.title), width)] }
+            else { crate::paint::wrap_words(&review.title, width) };
         let title_rows = title.len().min(height.saturating_sub(1).max(1));
         view.lines.extend(title.into_iter().take(title_rows));
         if height <= title_rows { return view; }
@@ -339,8 +353,15 @@ impl Overlay {
         view.lines.extend(text.iter().skip(at).take(held).map(|line| truncate_cells(line, width)));
         if more && room > 0 { view.lines.push(truncate_cells(&format!("({}/{})", if held == 0 { 0 } else { at + 1 }, text.len()), width)); }
         view.lines.extend(notice);
+        if self.new_runtime_setup() {
+            view.lines.resize(height.saturating_sub(actions + 1) + usize::from(bordered), String::new());
+        }
         self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, actions);
-        view.lines.push(truncate_cells(if more { "Enter select · PgUp/PgDn more · Esc back" } else { "Enter select · Esc back" }, width));
+        let hint = if self.new_runtime_setup() && self.selected_value() == "back" {
+            if more { "↑↓ move · PgUp/PgDn more · Esc back" }
+            else if actions > 1 { "↑↓ move · Enter select · Esc back" } else { "Esc back" }
+        } else if more { "Enter select · PgUp/PgDn more · Esc back" } else { "Enter select · Esc back" };
+        view.lines.push(truncate_cells(hint, width));
         if bordered { push_border(&mut view.lines, &mut view.border_rows, width); }
         view
     }

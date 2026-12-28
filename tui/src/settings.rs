@@ -407,6 +407,12 @@ const SPECS: &[Spec] = &[
         values: &[AUTO_CHAT_ON, AUTO_CHAT_OFF],
     },
     Spec {
+        id: "second-window",
+        label: "Additional OX windows",
+        help: "off keeps other windows read-only. all lets other windows on this account, including SSH, send messages, stop replies and change model or thinking. Reopen other windows after enabling.",
+        values: &["off", "all"],
+    },
+    Spec {
         id: "notify",
         label: "Notifications",
         help: "When a session not on screen needs you, finished or was interrupted: toast (default) says it on the notice row; terminal also asks the outer terminal to show it (OSC 9); off says nothing",
@@ -1197,6 +1203,10 @@ pub fn auto_chat() -> bool {
         .is_some_and(|spec| current_display(&read(), spec) == AUTO_CHAT_ON)
 }
 
+pub(crate) fn share_window_input() -> bool {
+    read().get("secondWindow").and_then(Value::as_str) == Some("all")
+}
+
 #[must_use]
 pub fn roots_panel_auto() -> bool {
     SPECS
@@ -1696,6 +1706,11 @@ fn current_display(data: &Map<String, Value>, spec: &Spec) -> String {
             Some(false) => AUTO_CHAT_OFF.to_string(),
             _ => AUTO_CHAT_ON.to_string(),
         },
+        "second-window" => if data.get("secondWindow").and_then(Value::as_str) == Some("all") {
+            "all".to_owned()
+        } else {
+            "off".to_owned()
+        },
         "notify" => data
             .get("notify")
             .and_then(Value::as_str)
@@ -1888,6 +1903,9 @@ fn write_display(data: &mut Map<String, Value>, spec: &Spec, display: &str) -> R
         }
         "auto-chat" => {
             data.insert("autoChat".into(), json!(display == AUTO_CHAT_ON));
+        }
+        "second-window" => {
+            data.insert("secondWindow".into(), json!(display));
         }
         "notify" => {
             data.insert("notify".into(), json!(display));

@@ -37,12 +37,13 @@ pub(crate) fn tag_opened(id: &str) -> String { format!("opened:{id}") }
 pub(crate) enum ListRow {
     Place { id: String, label: String, depth: u8, machine: bool, open: bool, current: bool, pending: bool, offline: bool },
     Hosts { count: usize, open: bool },
+    Conversations,
     More(usize),
 }
 
 impl ListRow {
     fn id(&self) -> Option<&str> {
-        match self { ListRow::Place { id, .. } => Some(id), ListRow::Hosts { .. } | ListRow::More(_) => None }
+        match self { ListRow::Place { id, .. } => Some(id), ListRow::Hosts { .. } | ListRow::More(_) | ListRow::Conversations => None }
     }
     fn is_current(&self) -> bool { matches!(self, ListRow::Place { current: true, .. }) }
 }
@@ -160,9 +161,10 @@ impl List {
         let on = self.cursor.and_then(|at| self.rows.get(at)).map(|row| row.id().map(str::to_owned));
         self.rows = match (&self.catalog, self.shown()) {
             (Some(catalog), View::Machine) => by_machine(catalog, &self.folded, self.pending.as_deref(), height),
+            (Some(_), View::Project) => vec![ListRow::Conversations],
             _ => Vec::new(),
         };
-        if self.rows.len() + 2 + TREE_FLOOR > height { self.rows.retain(ListRow::is_current); }
+        if self.shown() == View::Machine && self.rows.len() + 2 + TREE_FLOOR > height { self.rows.retain(ListRow::is_current); }
         self.cursor = match (self.cursor, on) {
             _ if self.rows.is_empty() => None,
             (Some(at), Some(Some(id))) => Some(self.rows.iter().position(|row| row.id() == Some(id.as_str())).unwrap_or(at.min(self.rows.len() - 1))),

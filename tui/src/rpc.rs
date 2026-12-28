@@ -267,6 +267,7 @@ pub struct RuntimeClient {
     profile: HostProfile,
     unattached: bool,
     observing: bool,
+    shared_input: bool,
     owned_fresh_stdio: bool,
     remote: bool,
 }
@@ -322,6 +323,7 @@ impl RuntimeClient {
             },
             unattached: true,
             observing: false,
+            shared_input: false,
             owned_fresh_stdio: false,
             remote: false,
         }
@@ -474,6 +476,7 @@ impl RuntimeClient {
             profile,
             unattached: false,
             observing: false,
+            shared_input: false,
             owned_fresh_stdio: false,
             remote: true,
         })
@@ -536,6 +539,7 @@ impl RuntimeClient {
             profile,
             unattached: false,
             observing: false,
+            shared_input: false,
             owned_fresh_stdio: false,
             remote: false,
         })
@@ -724,6 +728,7 @@ impl RuntimeClient {
             profile,
             unattached: false,
             observing: false,
+            shared_input: false,
             owned_fresh_stdio: false,
             remote: false,
         })
@@ -816,7 +821,7 @@ impl RuntimeClient {
         let mut writer = stream
             .try_clone()
             .map_err(|error| format!("rpc clone: {error}"))?;
-        let line = joining(observing).raw_line()?;
+        let line = joining(observing)?;
         writer
             .write_all(line.as_bytes())
             .and_then(|()| writer.flush())
@@ -851,6 +856,7 @@ impl RuntimeClient {
             profile,
             unattached: false,
             observing,
+            shared_input: observing && value["secondWindow"] == "all",
             owned_fresh_stdio: false,
             remote: false,
         })
@@ -949,7 +955,7 @@ impl RuntimeClient {
         let mut writer = stream
             .try_clone()
             .map_err(|error| format!("rpc clone: {error}"))?;
-        let line = joining(observing).raw_line()?;
+        let line = joining(observing)?;
         writer
             .write_all(line.as_bytes())
             .and_then(|()| writer.flush())
@@ -984,6 +990,7 @@ impl RuntimeClient {
             profile,
             unattached: false,
             observing,
+            shared_input: observing && value["secondWindow"] == "all",
             owned_fresh_stdio: false,
             remote: false,
         })
@@ -1156,7 +1163,18 @@ impl RuntimeClient {
     }
 
     pub fn send(&mut self, intent: Intent) -> Result<String, String> {
-        self.send_tracked(intent).map_err(|failure| failure.message)
+        let command = intent.kind();
+        match self.send_tracked(intent) {
+            Err(failure) if failure.message == ATTACHED && self.observing && matches!(command,
+                "set_model" | "set_thinking_level" | "set_model_thinking_level" | "cycle_model" | "cycle_thinking_level") => {
+                let id = self.next_request();
+                self.deferred.lock().unwrap_or_else(|error| error.into_inner()).push_back(json!({
+                    "type":"response", "id":id, "command":command, "success":false, "error":ATTACHED
+                }));
+                Ok(id)
+            }
+            result => result.map_err(|failure| failure.message),
+        }
     }
 
     pub(crate) fn send_tracked(&mut self, intent: Intent) -> Result<String, SendFailure> {
@@ -1166,7 +1184,11 @@ impl RuntimeClient {
         }
         if self.observing && session_input(&intent) {
             let taken = self.take_session_writer();
-            if !matches!(intent, Intent::SetModel { .. } | Intent::SetModelAndThinking { .. } | Intent::SetThinkingLevel { .. }) {
+            if !self.shared_input || !crate::settings::share_window_input() || !matches!(intent,
+                Intent::Prompt { .. } | Intent::Steer { .. } | Intent::FollowUp { .. }
+                | Intent::SubmitQueued { .. } | Intent::Abort | Intent::SetModel { .. }
+                | Intent::SetModelAndThinking { .. } | Intent::SetThinkingLevel { .. }
+                | Intent::CycleThinkingLevel | Intent::SetModelThinkingLevel { .. }) {
                 taken.map_err(SendFailure::before_write)?;
             }
         }
@@ -1229,9 +1251,9 @@ impl RuntimeClient {
     }
 }
 
-fn joining(observing: bool) -> Intent {
+fn joining(observing: bool) -> Result<String, String> {
     if observing {
-        return Intent::Observe;
+        return serialize_json_line(&json!({"type":"observe","window":true})).map_err(|error| error.to_string());
     }
     let environment: serde_json::Map<String, Value> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?.into())))
@@ -1239,7 +1261,7 @@ fn joining(observing: bool) -> Intent {
     Intent::Attach {
         search_path: std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned()),
         environment: Some(environment.into()),
-    }
+    }.raw_line()
 }
 
 fn tell_view(writer: &mut (impl Write + ?Sized), shown: bool) -> Result<(), String> {
@@ -1256,7 +1278,7 @@ fn session_input(intent: &Intent) -> bool {
         | Intent::SetThinkingLevel { .. } | Intent::SetModelAndThinking { .. }
         | Intent::SetModelThinkingLevel { .. } | Intent::CycleModel | Intent::CycleThinkingLevel
         | Intent::Bash { .. } | Intent::NewSession | Intent::SwitchSession { .. }
-        | Intent::Compact { .. } | Intent::Fork { .. } | Intent::NavigateTree { .. }
+        | Intent::Compact { .. } | Intent::CompactFirstModel { .. } | Intent::Fork { .. } | Intent::NavigateTree { .. }
         | Intent::CancelAdmission { .. } | Intent::ResumeAdmission { .. } | Intent::ClearQueue
     ) || matches!(intent, Intent::Agent { request }
         if request["op"] == "management_action" && request["action"]["attention"]["kind"] == "human_input")

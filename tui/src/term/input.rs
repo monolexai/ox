@@ -679,9 +679,12 @@ fn handle_esc(
             return Ok(KeyAction::Redraw);
         }
         Some("abort") => {
-            let restored=restore_queue(client, transcript)?;
-            client.abort()?;
-            transcript.stopped = true;
+            let restored = if client.is_observing() { Vec::new() } else { restore_queue(client, transcript)? };
+            if let Err(error) = client.abort() {
+                transcript.show_error(&error);
+            } else if !client.is_observing() {
+                transcript.stopped = true;
+            }
             *last_escape = None;
             return Ok(if restored.is_empty() { KeyAction::Redraw } else { KeyAction::RestoredQueue(restored) });
         }
@@ -764,6 +767,10 @@ pub(super) fn submit_line(
     }
     let action = match handle_input(client, transcript, &text, true, Some((view, device))) {
         Err(error) if error == crate::rpc::UNATTACHED && crate::hotkeys::editorial_shell() => return Ok(KeyAction::SendInNewRoot),
+        Err(error) if error == crate::rpc::ATTACHED => {
+            transcript.show_error(&error);
+            return Ok(KeyAction::Redraw);
+        }
         action => action?,
     };
     if !matches!(&action, Action::Prompt(_) | Action::KeepDraft) {

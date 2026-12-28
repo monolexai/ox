@@ -29,6 +29,9 @@ impl State {
         !self.queued.is_empty() || self.pending.as_ref().is_some_and(|pending| !pending.unknown)
     }
     pub(super) fn queue(&mut self, line: String) { self.queued.push_back(line); }
+    pub(super) fn shell_queued(&self, chat: &dyn crate::terminal_source::ChatSurface) -> bool {
+        self.queued.front().is_some_and(|line| chat.shell_prefix().is_some_and(|prefix| line.starts_with(&prefix)))
+    }
     pub(super) fn leave(&mut self) -> bool {
         let waited = self.wanted.take().is_some() || !self.queued.is_empty();
         self.queued.clear();
@@ -191,10 +194,35 @@ impl UiLoop {
         self.provider_command(line, origin)
     }
 
+    pub(super) fn shell_notice(&self) -> Option<String> {
+        let bound = self.bound.as_ref()?;
+        let queued = bound.commands.shell_queued(bound.chat.as_ref());
+        if !queued && !bound.shell_line(self.input.as_str()) { return None; }
+        let target = self.workspace_source_label().unwrap_or_else(|| "this computer".into());
+        Some(if queued || bound.shell_waits() || self.bound_answers() {
+            format!("Waiting for the terminal on {target}")
+        } else {
+            format!("Runs on {target}")
+        })
+    }
+
+    pub(super) fn send_waiting_shell(&mut self) {
+        let Some(bound) = self.bound.as_ref() else { return };
+        if bound.commands.pending.is_some() || !bound.commands.shell_queued(bound.chat.as_ref())
+            || bound.shell_waits() || self.bound_answers() { return; }
+        if let Some(line) = self.bound.as_mut().and_then(|bound| bound.commands.queued.pop_front()) {
+            self.bound_command(&line, false);
+        }
+    }
+
     pub(super) fn provider_command(&mut self, line: &str, origin: Option<super::runtime_controls::Draft>) -> bool {
-        if self.bound.is_none() || !line.trim_start().starts_with('/') { return false; }
-        let line = line.trim();
-        let (name, argument) = line[1..].split_once(char::is_whitespace).unwrap_or((&line[1..], ""));
+        let Some(bound) = self.bound.as_ref() else { return false };
+        let shell = bound.shell_line(line);
+        if !shell && !line.trim_start().starts_with('/') { return false; }
+        let wait = shell && (bound.shell_waits() || self.bound_answers());
+        let line = if shell { line } else { line.trim() };
+        let slash = line.strip_prefix('/').unwrap_or_default();
+        let (name, argument) = slash.split_once(char::is_whitespace).unwrap_or((slash, ""));
         let argument = argument.trim();
         if name == "copy" {
             let answer = self.conversation.as_ref().map(|chat| {
@@ -238,12 +266,12 @@ impl UiLoop {
             self.resume_and_hold(session, line.to_owned());
             self.dirty = true; return true;
         }
-        if bound.link.as_ref().is_some_and(|link| link.state == LINK_FIRST_PROMPT) {
+        if !shell && bound.link.as_ref().is_some_and(|link| link.state == LINK_FIRST_PROMPT) {
             if picks_model { return self.native_terminal_command(line, origin); }
             self.transcript.show_status(&format!("{line}: send a first message to begin this conversation, or type it in the TTY"));
             self.dirty = true; return true;
         }
-        if bound.link.as_ref().is_none_or(|link| !link.has_chat()) {
+        if bound.link.as_ref().is_none_or(|link| !link.has_chat() && !(shell && link.state == LINK_FIRST_PROMPT)) {
             let reason = bound.link.as_ref().and_then(|link| link.reason.clone())
                 .unwrap_or_else(|| "this Chat is not connected to its conversation yet".into());
             self.transcript.show_status(&format!("{line}: {reason}"));
@@ -263,7 +291,13 @@ impl UiLoop {
             }
             self.dirty = true; return true;
         }
-        if bound.chat.native_command_fallback() || picks_model {
+        if wait {
+            bound.commands.queue(line.into());
+            if let Some(draft) = origin { draft.sent(&mut self.input, &mut self.history); }
+            self.dirty = true;
+            return true;
+        }
+        if !shell && (bound.chat.native_command_fallback() || picks_model) {
             return self.native_terminal_command(line, origin);
         }
         if bound.commands.catalog.is_none() {

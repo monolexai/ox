@@ -385,13 +385,21 @@ pub(crate) fn paint_label(
 
 impl Overlay {
     pub(crate) fn painted_view(&self, width: usize, height: usize) -> OverlayView {
+        let setup = self.session_setup() || self.new_runtime_setup();
+        let height = if setup { height - height.saturating_sub(8) / 3 } else { height };
         if self.detail.is_none() {
             if let Some(browser) = &self.browser {
                 return browser.render(self, width, height, palette::colour_allowed());
             }
         }
         let mut view = self.view(width, height);
-        fit_input(&mut view, width.max(1));
+        if self.new_runtime_setup() { view.lines.resize(height, String::new()); }
+        if self.session_setup() && self.kind == Kind::Menu && self.filter.is_empty() {
+            view.search_col = None;
+            view.search_row = None;
+        } else {
+            fit_input(&mut view, width.max(1));
+        }
         if !palette::colour_allowed() {
             return view;
         }
@@ -581,7 +589,7 @@ fn paint_table_item(
     };
     let right_fitted = if desc_raw.is_empty() || right_w == 0 {
         String::new()
-    } else if overlay.path_descriptions
+    } else if overlay.session_setup()
         && (desc_raw.starts_with('/') || desc_raw.starts_with("~/"))
     {
         super::input_tail(desc_raw, right_w)
