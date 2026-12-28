@@ -2979,6 +2979,9 @@ impl UiLoop {
     }
 
     fn dispatch_event(&mut self, event: Event) -> Result<Option<i32>, String> {
+        if matches!(event, Event::Resize(..) | Event::FocusLost | Event::Paste(_)) {
+            if let Some(overlay) = self.overlay.as_mut() { overlay.cancel_setup_press(); }
+        }
         #[cfg(feature = "work-model")]
         if let Event::Key(key) = &event {
             if key.kind == KeyEventKind::Release && self.work_model_key_release(*key) { return Ok(None); }
@@ -3286,6 +3289,9 @@ impl UiLoop {
         }
         #[cfg(feature = "work-model")]
         if self.work_model_held_mouse(mouse) { return Ok(None); }
+        if self.overlay.as_ref().is_some_and(Overlay::new_flow) {
+            return self.overlay_mouse(mouse);
+        }
         if self.overlay.as_ref().is_some_and(|overlay| overlay.browser_state().is_some()) {
             let side_hit = match self.view.hit(mouse.column, mouse.row) {
                 Hit::LeftZone { row, col } => Some((Side::Left, row, col)),
@@ -3464,6 +3470,14 @@ impl UiLoop {
         let Some(overlay) = self.overlay.as_mut() else {
             return Ok(None);
         };
+        if overlay.new_flow() {
+            let outside = !on_main || !self.prev_overlay.covers(row);
+            let target = browser_target.or_else(|| outside.then_some(crate::selector::browser::BrowserTarget::Outside));
+            let key = overlay.setup_mouse(mouse.kind, target);
+            if let Some(key) = key { return self.overlay_key(key); }
+            if mouse.kind == MouseEventKind::Up(MouseButton::Left) { self.dirty = true; }
+            return Ok(None);
+        }
         if overlay.browser_state().is_some() && !overlay.detail_open() {
             match mouse.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if on_main => {
@@ -4039,6 +4053,7 @@ impl UiLoop {
         #[cfg(feature = "work-model")]
         if let Some(result) = self.work_modal_key(key) { return result; }
         if self.task_children_key(key) {return Ok(None);}
+        if self.message_preview_key(key) { return Ok(None); }
         if self.turn_key(key) {return Ok(None);}
         if self.card_fold_key(key) {return Ok(None);}
         if self.restored_queue_key(key) {return Ok(None);}
@@ -4465,6 +4480,10 @@ impl UiLoop {
                 self.dirty = true;
             }
             OverlayAction::Confirm { value, persist } => {
+                if current.in_scope(workspace_controller::CONVERSATIONS) {
+                    if let Ok(line) = value.parse() { self.focus_conversation(line); }
+                    return Ok(None);
+                }
                 if current.in_scope(crate::browse::SESSION_PICKER) {
                     let choice = crate::browse::session_choice(current, &value);
                     self.overlay = None;
@@ -4542,10 +4561,6 @@ impl UiLoop {
                 if current.in_scope(past_questions::ANSWERS) { self.pick_answer(&value); return Ok(None); }
                 if current.in_scope(showing::SCOPE) { self.pick_show(&value); return Ok(None); }
                 if current.in_scope(new_controller::LAUNCHER_SCOPE) { self.choose_new_runtime(&value); return Ok(None); }
-                if current.in_scope(new_controller::LAUNCHER_START_SCOPE) {
-                    self.start_new_launcher_choice(&value);
-                    return Ok(None);
-                }
                 if self.new_session.is_some() && current.in_scope(new_controller::SCOPE) { self.new_session_confirm(&value); return Ok(None); }
                 if let Some(key)=value.strip_prefix("appearance-rank:").filter(|_|current.navigation_source().is_some()) {
                     match crate::selector::Overlay::rank_editor(key,&current.selected_rank()) {

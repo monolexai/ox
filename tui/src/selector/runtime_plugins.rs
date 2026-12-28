@@ -123,6 +123,7 @@ impl Overlay {
 
     fn handle_runtime_plugin_edit(&mut self,key:KeyEvent)->OverlayAction {
         let ctrl=key.modifiers.contains(KeyModifiers::CONTROL);
+        let setup=self.new_runtime_setup();
         if key.code==KeyCode::Esc || (ctrl&&key.code==KeyCode::Char('c')) {
             self.runtime_plugin_edit=None;
             return OverlayAction::Redraw;
@@ -136,6 +137,8 @@ impl Overlay {
         if !edit.input.choices.is_empty() {
             let index=edit.input.choices.iter().position(|choice|choice==&edit.value).unwrap_or(0);
             let index=match key.code {
+                KeyCode::Up|KeyCode::Left if setup=>index.saturating_sub(1),
+                KeyCode::Down|KeyCode::Right if setup=>(index+1).min(edit.input.choices.len()-1),
                 KeyCode::Up|KeyCode::Left=>(index+edit.input.choices.len()-1)%edit.input.choices.len(),
                 KeyCode::Down|KeyCode::Right=>(index+1)%edit.input.choices.len(),
                 _=>return OverlayAction::Redraw,
@@ -166,6 +169,13 @@ impl Overlay {
             view.search_row=Some(view.lines.len()-1);
             view.search_col=Some(cells(&format!("› {}",edit.value)).min(width.saturating_sub(1)) as u16);
             view.lines.push(String::new());
+            if self.new_runtime_setup() {
+                if catalog.busy { view.lines.push(truncate_cells("Settings changed. Esc to reopen.", width)); }
+                let tools: &[(KeyCode, &str)] = if edit.input.choices.is_empty() { &[(KeyCode::Char('u'), "Ctrl+U clear")] }
+                    else { &[(KeyCode::Up, "↑"), (KeyCode::Down, "↓")] };
+                view.setup_bar(width, height, "save", "cancel", tools);
+                return view;
+            }
             view.lines.push(truncate_cells(if catalog.busy {
                 "Settings changed. Esc to reopen; your text is kept here."
             } else if edit.input.choices.is_empty() { "Enter save · Ctrl+U clear · Esc cancel" }
@@ -189,6 +199,11 @@ impl Overlay {
         view.lines.push(String::new());
         let room = height.saturating_sub(5 + kept);
         if room > 0 { self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, room); }
+        if self.new_runtime_setup() {
+            let action = if self.items.is_empty() { "" } else if plugin.is_some() { "select" } else { "details" };
+            view.setup_bar(width, height, action, "back", &[(KeyCode::Up, "↑"), (KeyCode::Down, "↓"), (KeyCode::Char('r'), "r refresh")]);
+            return view;
+        }
         view.lines.push(String::new());
         view.lines.push(truncate_cells(if plugin.is_some() { "Enter select · r refresh · Esc back" } else { "Enter details · r refresh · Esc close" }, width));
         push_border(&mut view.lines, &mut view.border_rows, width);

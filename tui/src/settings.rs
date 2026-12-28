@@ -409,8 +409,8 @@ const SPECS: &[Spec] = &[
     Spec {
         id: "second-window",
         label: "Additional OX windows",
-        help: "off keeps other windows read-only. all lets other windows on this account, including SSH, send messages, stop replies and change model or thinking. Reopen other windows after enabling.",
-        values: &["off", "all"],
+        help: "off keeps other windows read-only. all includes SSH. For selected, choose machines in 02 under Machines → Additional OX windows. Reopen a window after granting access.",
+        values: &["off", "all", "selected"],
     },
     Spec {
         id: "notify",
@@ -1207,6 +1207,32 @@ pub(crate) fn share_window_input() -> bool {
     read().get("secondWindow").and_then(Value::as_str) == Some("all")
 }
 
+fn window_mode(data: &Map<String, Value>) -> &str {
+    match data.get("secondWindow").and_then(Value::as_str) {
+        Some(mode @ ("all" | "selected")) => mode,
+        _ => "off",
+    }
+}
+
+pub(crate) fn window_access() -> (String, Map<String, Value>) {
+    let data = read_now(settings_path());
+    let machines = data.get("secondWindowMachines").and_then(Value::as_object).cloned().unwrap_or_default();
+    (window_mode(&data).to_owned(), machines)
+}
+
+pub(crate) fn set_window_machine(key: &str, label: Option<&str>) -> Result<(), String> {
+    update(|data| {
+        let machines = data.entry("secondWindowMachines").or_insert_with(|| json!({}));
+        if !machines.is_object() { *machines = json!({}); }
+        if let Some(label) = label {
+            machines[key] = json!(label);
+        } else if let Some(saved) = machines.as_object_mut() {
+            saved.remove(key);
+        }
+        Ok(())
+    })
+}
+
 #[must_use]
 pub fn roots_panel_auto() -> bool {
     SPECS
@@ -1706,11 +1732,7 @@ fn current_display(data: &Map<String, Value>, spec: &Spec) -> String {
             Some(false) => AUTO_CHAT_OFF.to_string(),
             _ => AUTO_CHAT_ON.to_string(),
         },
-        "second-window" => if data.get("secondWindow").and_then(Value::as_str) == Some("all") {
-            "all".to_owned()
-        } else {
-            "off".to_owned()
-        },
+        "second-window" => window_mode(data).to_owned(),
         "notify" => data
             .get("notify")
             .and_then(Value::as_str)

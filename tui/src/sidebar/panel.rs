@@ -9,13 +9,14 @@ use crate::paint::{cells, truncate_cells, Transcript};
 use super::palette::{self, Style};
 use crate::term::controller::ZoneEvent;
 use crate::term::leader::SessionStep;
-use crate::term::sides::{Side, Sides, SliceId, SLICE_MAX};
+use crate::term::sides::{Side, Sides, SliceId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RowKey {
+    Apps,
     App(String),
     LiveSection,
     LiveRuntime(RuntimeKey),
@@ -64,6 +65,7 @@ pub(crate) enum StructureAct {
 }
 fn row_key(row: &Row) -> RowKey {
     match row {
+        Row::Apps { .. } => RowKey::Apps,
         Row::App(app) => RowKey::App(app.id.clone()),
         Row::LiveSection { .. } => RowKey::LiveSection,
         Row::LiveRuntime { key, .. } => RowKey::LiveRuntime(key.clone()),
@@ -104,6 +106,7 @@ const SLICE_MIN: usize = 1;
 
 const STATUS_CELLS: usize = 1;
 const SHORT_NEW: usize = 4;
+const MANAGE: &str = "[Manage]";
 const LEFT_GAP: usize = 1;
 const GUIDE_CELLS: usize = 2;
 const TITLE_MIN: usize = 6;
@@ -219,7 +222,7 @@ pub(crate) fn slice_height(rows: usize, watch: bool) -> usize {
     } else {
         0
     };
-    rows.saturating_sub(taken).clamp(SLICE_MIN, SLICE_MAX)
+    rows.saturating_sub(taken).max(SLICE_MIN)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -483,7 +486,7 @@ impl SidebarPanel {
 
     fn has_scrollbar(&self) -> bool {
         let viewport = self.tree_rows();
-        crate::settings::sidebar_scrollbar() && viewport > 0 && self.projected.len() > viewport
+        crate::settings::sidebar_scrollbar() && viewport > 0 && self.tree_end() > viewport
     }
 
     fn right_cells(&self) -> usize {
@@ -527,7 +530,8 @@ impl SidebarPanel {
     pub(crate) fn set_apps(&mut self, sides: &mut Sides,
         apps: Vec<crate::terminal_source::TerminalApp>) -> Result<(), String> {
         let mut checked = Ok(());
-        let apps: Vec<_> = apps.into_iter().filter(|app| app.validate().map_err(|error| checked = Err(error)).is_ok()).collect();
+        let mut apps: Vec<_> = apps.into_iter().filter(|app| app.validate().map_err(|error| checked = Err(error)).is_ok()).collect();
+        apps.sort_by_key(|app| !app.manages_ai);
         let said = match &checked {
             Err(error) if self.apps_error.as_ref() == Some(error) => Ok(()),
             _ => checked.clone(),
@@ -1220,7 +1224,7 @@ impl SidebarPanel {
             sides.declare(side, SIDEBAR_WIDTH);
         }
         let height = slice_height(rows, watch);
-        let slice = sides.open_slice(side, height);
+        let slice = sides.open_viewport_slice(side, height);
         let mut panel = Self {
             slice,
             side,
@@ -1396,7 +1400,7 @@ impl SidebarPanel {
         if self.folded {
             return;
         }
-        sides.resize_slice(self.slice, height);
+        sides.resize_viewport_slice(self.slice, height);
         self.keep_in_view();
         self.write(sides);
         self.sync_status_cadence(sides);
@@ -1423,7 +1427,7 @@ impl SidebarPanel {
         if width_of(sides, self.side) < self.width {
             sides.declare(self.side, self.width);
         }
-        self.slice = sides.open_slice(self.side, self.height);
+        self.slice = sides.open_viewport_slice(self.side, self.height);
         self.status_cadence = None;
         sides.set_chrome(self.side, Some(&self.chrome.styled_row()));
         self.folded = false;
@@ -1836,9 +1840,9 @@ impl SidebarPanel {
             || app.label.to_lowercase().contains(&query) || app.id.to_lowercase().contains(&query));
         let mut apps = apps.peekable();
         if apps.peek().is_some() {
-            if self.projected.last().is_some_and(|row| !row.is_gap()) { self.projected.push(Row::Gap); }
-            self.projected.push(Row::Bracket { label: "Apps".into() });
-            self.projected.extend(apps.cloned().map(Row::App));
+            let collapsed = query.is_empty() && self.collapsed.group(model::APPS_ID);
+            self.projected.push(Row::Apps { collapsed });
+            if !collapsed { self.projected.extend(apps.cloned().map(Row::App)); }
         }
         self.structure_sessions.clear();
         self.structure_drawn.clear();
@@ -1988,7 +1992,7 @@ impl SidebarPanel {
     }
 
     fn scroll_rows(&mut self, delta: i64) {
-        let last = self.projected.len().saturating_sub(self.tree_rows());
+        let last = self.tree_end().saturating_sub(self.tree_rows());
         let at = i64::try_from(self.scroll).unwrap_or(0) + delta;
         self.scroll = usize::try_from(at.max(0)).unwrap_or(0).min(last);
         self.looked_away = true;
@@ -2001,8 +2005,9 @@ impl SidebarPanel {
     fn show_cursor(&mut self) {
         self.looked_away = false;
         let shown = self.tree_rows();
-        if shown == 0 {
-            self.scroll = 0;
+        let last = self.tree_end().saturating_sub(shown);
+        if self.cursor >= self.tree_end() || shown == 0 {
+            self.scroll = self.scroll.min(last);
             return;
         }
         let (mut first, mut past) = (self.cursor, self.cursor + 1);
@@ -2023,12 +2028,28 @@ impl SidebarPanel {
         } else if past > self.scroll + shown {
             self.scroll = past - shown;
         }
-        let last = self.projected.len().saturating_sub(shown);
         self.scroll = self.scroll.min(last);
     }
 
+    fn apps_start(&self) -> usize {
+        let len = self.projected.len();
+        let apps = self.projected.iter().rev().take_while(|r| matches!(r, Row::App(_) | Row::Apps { .. })).count();
+        if self.height > self.list.block() + apps + 2 { len - apps } else { len }
+    }
+
+    fn tree_end(&self) -> usize {
+        let at = self.apps_start();
+        if self.tree.workspace_sections && at < self.projected.len() && matches!(self.projected[..at].last(), Some(Row::Hosts { .. })) {
+            at - 1
+        } else { at }
+    }
+
+    fn apps_top(&self) -> usize {
+        self.height - (self.projected.len() - self.apps_start())
+    }
+
     fn tree_rows(&self) -> usize {
-        self.height.saturating_sub(1 + self.list.block())
+        self.height.saturating_sub(1 + self.list.block() + self.projected.len() - self.tree_end())
     }
 
     fn cursor_row(&self) -> Option<&Row> {
@@ -2079,6 +2100,7 @@ impl SidebarPanel {
             | Row::Hosts { .. }
             | Row::Host { .. }
             | Row::Bracket { .. }
+            | Row::Apps { .. }
             | Row::App(_)
             | Row::References { .. }
             | Row::Agents { .. }
@@ -2287,18 +2309,15 @@ impl SidebarPanel {
         }
         rows.extend(self.list.rows.iter().enumerate().take(split).map(|(at, row)| place(at, row)));
         rows.push(self.framed(&self.head_row(), false));
-        let viewport = self.tree_rows();
-        for (offset, row) in self
-            .projected
-            .iter()
-            .skip(self.scroll)
-            .take(viewport)
-            .enumerate()
-        {
+        let end = self.tree_end();
+        let apps = self.apps_start();
+        for (offset, row) in self.projected[..end].iter().skip(self.scroll).take(self.tree_rows()).enumerate() {
             rows.push(self.tree_row(self.scroll + offset, row, self.scrollbar_cell(offset)));
         }
+        if end < apps { rows.push(self.tree_row(end, &self.projected[end], None)); }
         rows.extend(self.list.rows.iter().enumerate().skip(split).map(|(at, row)| place(at, row)));
-        rows.resize(self.height, String::new());
+        rows.resize(self.apps_top(), String::new());
+        rows.extend(self.projected[apps..].iter().enumerate().map(|(at, row)| self.tree_row(apps + at, row, None)));
         for row in &mut rows {
             let pad = self.drawn_width().saturating_sub(cells(row));
             row.push_str(&" ".repeat(pad));
@@ -2311,7 +2330,7 @@ impl SidebarPanel {
             return None;
         }
         let viewport = self.tree_rows();
-        let total = self.projected.len();
+        let total = self.tree_end();
         let thumb = (viewport * viewport / total).clamp(1, viewport);
         let max_scroll = total.saturating_sub(viewport).max(1);
         let max_top = viewport.saturating_sub(thumb);
@@ -2328,7 +2347,7 @@ impl SidebarPanel {
     }
 
     fn tree_shown(&self) -> usize {
-        self.projected.len().saturating_sub(self.scroll).min(self.tree_rows())
+        self.tree_end().saturating_sub(self.scroll).min(self.tree_rows()) + (self.apps_start() - self.tree_end())
     }
 
     fn tree_row(&self, index: usize, row: &Row, bar: Option<String>) -> String {
@@ -2336,7 +2355,8 @@ impl SidebarPanel {
             Some(drag) => drag.over == Some(index),
             None => self.has_keys() && self.list.cursor.is_none() && index == self.cursor,
         };
-        let current = !lit && matches!(row, Row::Session { mark: Mark::This, .. });
+        let current = !lit && (matches!(row, Row::Session { mark: Mark::This, .. })
+            || matches!(row, Row::App(app) if app.session.is_some() && app.session == self.bound));
         let tone = if lit { None } else { self.tone(index) };
         let mut built = self.framed_with_bar(&self.cells_of(row, lit, tone), lit, current, bar);
         let pad = self.drawn_width().saturating_sub(cells(&built));
@@ -2429,9 +2449,9 @@ impl SidebarPanel {
     fn header_with_position(&self, width: usize) -> String {
         let full = model::header(&self.tree);
         let viewport = self.tree_rows();
-        let total = self.projected.len();
+        let total = self.tree_end();
         let pos = if !self.has_scrollbar() && total > viewport && viewport > 0 {
-            let navigable = self.projected.iter().filter(|row| !row.is_inert()).count();
+            let navigable = self.projected[..total].iter().filter(|row| !row.is_inert()).count();
             if navigable > 0 {
                 let anchor = if self.list.cursor.is_none()
                     && self.cursor >= self.scroll
@@ -2550,6 +2570,9 @@ impl SidebarPanel {
                 heading_cells(model::TERMINALS_LABEL, name, *count, *collapsed, *mark, self.nerd_icons, cursor, width)
             }
             Row::Hosts { count, collapsed } => {
+                if self.tree.workspace_sections && self.ai_manager().is_some() {
+                    return self.line_cells("", model::NEW_LABEL, Style::Key, MANAGE, None, cursor);
+                }
                 let count = if self.offers_readiness == OfferReadiness::Ready { count.to_string() } else { "—".into() };
                 if self.tree.live_view.is_some() {
                     return flat_heading_cells(model::NEW_LABEL, name, "", None, Mark::Unknown, self.nerd_icons, cursor, width);
@@ -2634,6 +2657,10 @@ impl SidebarPanel {
             Row::NodeGap { guides, .. } => {
                 let rails = self.session_guides(guides);
                 palette::styled(&format!("{rails}{}", " ".repeat(width.saturating_sub(cells(&rails)))), Style::Border)
+            }
+            Row::Apps { collapsed } => {
+                let current = self.apps.iter().find(|app| *collapsed && app.session.is_some() && app.session == self.bound);
+                self.line_cells(&disclosure(!collapsed), "Apps", Style::Key, current.map_or("", |app| &app.label), None, cursor)
             }
             Row::App(app) => self.app_cells(app, cursor),
             Row::Bracket { label } => section_cells(label, "", None, self.nerd_icons, false, width),
@@ -3072,15 +3099,17 @@ impl SidebarPanel {
         kept.into_iter().map(|index|names[index].clone()).collect()
     }
 
+    pub(crate) fn ai_manager(&self) -> Option<&crate::terminal_source::TerminalApp> {
+        self.apps.iter().find(|app| app.manages_ai)
+    }
+
     fn app_cells(&self, app: &crate::terminal_source::TerminalApp, cursor: bool) -> String {
-        let width = self.inner();
         let active = app.session.as_ref().is_some_and(|session| self.bound.as_ref() == Some(session));
-        let lead = if active { "> " } else { "  " };
-        let status = format!(" · {}", app.state.word());
-        let label = truncate_cells(&app.label, width.saturating_sub(cells(lead) + cells(&status)));
-        let text = truncate_cells(&format!("{lead}{label}{status}"), width);
-        let line = format!("{text}{}", " ".repeat(width.saturating_sub(cells(&text))));
-        palette::styled(&line, if cursor { Style::Selected } else { Style::Normal })
+        let mark = if active { Some(Mark::This) }
+            else if app.state == crate::terminal_source::TerminalAppState::Unavailable { Some(Mark::Blocked) }
+            else { None };
+        self.line_cells("  ", &app.label, if active || cursor { Style::Normal } else { Style::Dim },
+            "", mark.map(|m| (sidebar_icon(m, self.nerd_icons), mark_style(m))), cursor)
     }
 
     fn new_cells(&self, key: &str, rail: Rail, cursor: bool) -> String {
@@ -3140,6 +3169,7 @@ impl SidebarPanel {
 
     pub(crate) fn cursor_starts(&self) -> bool {
         matches!(self.cursor_row(), Some(Row::Host { .. } | Row::App(_)))
+            || self.tree.workspace_sections && matches!(self.cursor_row(), Some(Row::Hosts { .. }))
     }
 
     pub(crate) fn rest_request(&mut self, transcript: &mut Transcript, owned: &dyn Fn(&SessionId) -> bool) -> Option<Request> {
@@ -3237,10 +3267,13 @@ impl SidebarPanel {
     }
 
     fn row_at(&self, slice_row: usize) -> Option<usize> {
+        if slice_row >= self.apps_top() {
+            return (slice_row < self.height).then(|| self.apps_start() + (slice_row - self.apps_top()));
+        }
         slice_row
             .checked_sub(self.tree_top())
             .filter(|offset| *offset < self.tree_shown())
-            .map(|index| index + self.scroll)
+            .map(|index| (index + self.scroll).min(self.tree_end()))
             .filter(|index| self.projected.get(*index).is_some_and(|row| !row.is_inert()))
     }
 
@@ -3289,6 +3322,12 @@ impl SidebarPanel {
             return None;
         }
         if self.tree.workspace_sections && matches!(self.cursor_row(), Some(Row::Hosts { .. })) {
+            if let Some(app) = self.ai_manager() {
+                let end = self.left_cells() + self.inner();
+                if (end.saturating_sub(cells(MANAGE))..end).contains(&col) {
+                    return Some(Request::AppOpen(app.id.clone()));
+                }
+            }
             return Some(Request::OpenNew);
         }
         let col = col.checked_sub(self.left_cells());
@@ -3425,14 +3464,19 @@ impl SidebarPanel {
             SidebarKey::Up => {
                 let at = self.cursor;
                 self.step_row(-1);
-                if self.cursor == at && self.query.is_none() { self.list.cursor = self.list.split().checked_sub(1); }
+                if self.query.is_none() && at == self.apps_start() && self.list.split() < self.list.rows.len() {
+                    self.list.cursor = self.list.rows.len().checked_sub(1);
+                } else if self.cursor == at && self.query.is_none() { self.list.cursor = self.list.split().checked_sub(1); }
                 self.announce(transcript);
             }
             SidebarKey::Down => {
                 let at = self.cursor;
                 self.step_row(1);
                 let below = self.list.split();
-                if self.cursor == at && self.query.is_none() { self.list.cursor = (below < self.list.rows.len()).then_some(below); }
+                if self.query.is_none() && ((self.cursor == at && at < self.apps_start()) ||
+                    (at < self.apps_start() && self.cursor == self.apps_start())) {
+                    self.list.cursor = (below < self.list.rows.len()).then_some(below);
+                }
                 self.announce(transcript);
             }
             SidebarKey::Home => {
@@ -3507,7 +3551,7 @@ impl SidebarPanel {
         let at = self.list.cursor?;
         let split = self.list.split();
         let request = match action {
-            SidebarKey::Up if at == split && !self.projected.is_empty() => { self.into_tree(false); None }
+            SidebarKey::Up if at == split && self.apps_start() > 0 => { self.into_tree(false); None }
             SidebarKey::Up => { self.list.cursor = Some(at.saturating_sub(1)); None }
             SidebarKey::Down => { self.list_down(at); None }
             SidebarKey::Home => { self.list.cursor = Some(0); None }
@@ -3542,12 +3586,17 @@ impl SidebarPanel {
 
     fn into_tree(&mut self, first: bool) {
         self.list.cursor = None;
-        self.cursor = if first { self.off_gap(0, true) } else { self.off_gap(self.projected.len() - 1, false) };
+        self.cursor = if first { self.off_gap(0, true) } else { self.off_gap(self.apps_start() - 1, false) };
         self.show_cursor();
     }
 
     fn list_down(&mut self, at: usize) {
         if at + 1 == self.list.split() && !self.projected.is_empty() { self.into_tree(true); }
+        else if at + 1 == self.list.rows.len() && self.apps_start() < self.projected.len() {
+            self.list.cursor = None;
+            self.cursor = self.apps_start();
+            self.show_cursor();
+        }
         else { self.list.cursor = Some((at + 1).min(self.list.rows.len() - 1)); }
     }
 
@@ -3717,6 +3766,7 @@ impl SidebarPanel {
                     collapsed: false, ..
                 }
                 | Row::References { collapsed: false, .. }
+                | Row::Apps { collapsed: false }
                 | Row::LiveRuntime { collapsed: false, .. }
                 | Row::Reference { collapsed: false, .. }
                 | Row::Workspace { collapsed: false, tabs: 1.., .. }
@@ -3729,6 +3779,12 @@ impl SidebarPanel {
                 },
             ) => {
                 self.toggle_fold_at_cursor();
+            }
+            Some(Row::App(_)) => {
+                if let Some(at) = self.projected[..self.cursor].iter().rposition(|row| matches!(row, Row::Apps { .. })) {
+                    self.cursor = at;
+                    self.show_cursor();
+                }
             }
             Some(_) if asker.is_some() => {
                 self.cursor = self.projected[..self.cursor].iter()
@@ -3776,6 +3832,7 @@ impl SidebarPanel {
                         | Row::Hosts { .. }
                         | Row::Host { .. }
                         | Row::Bracket { .. }
+                        | Row::Apps { .. }
                         | Row::App(_)
                         | Row::References { .. }
                         | Row::Reference { .. }
@@ -3815,6 +3872,7 @@ impl SidebarPanel {
                     collapsed: true, ..
                 }
                 | Row::References { collapsed: true, .. }
+                | Row::Apps { collapsed: true }
                 | Row::LiveRuntime { collapsed: true, .. }
                 | Row::Reference { collapsed: true, .. }
                 | Row::Workspace { collapsed: true, tabs: 1.., .. }
@@ -3887,6 +3945,9 @@ impl SidebarPanel {
             }
             Some(Row::Hosts { .. }) => {
                 self.collapsed.toggle_group(model::NEW_ID);
+            }
+            Some(Row::Apps { .. }) => {
+                self.collapsed.toggle_group(model::APPS_ID);
             }
             Some(Row::References { .. }) => {
                 self.collapsed.toggle_group(model::REFERENCES_ID);
@@ -4340,8 +4401,18 @@ impl SidebarPanel {
             ),
             Some(Row::Reference { id, .. }) => self.reference_notice(id),
             Some(Row::Participant { reference, session }) => participant_notice(self.participant(reference, session)),
-            Some(Row::App(app)) => format!("{} · {} · Enter opens or focuses · x closes{}",
-                app.label, app.state.word(), if app.detail.is_empty() { String::new() } else { format!(" · {}", app.detail) }),
+            Some(Row::Apps { collapsed }) => if *collapsed { "Apps · → expand" } else { "Apps · ← collapse" }.into(),
+            Some(Row::App(app)) => {
+                use crate::terminal_source::TerminalAppState::*;
+                let action = match app.state {
+                    Running => "Enter switch · x close",
+                    Opening => "Opening…",
+                    Closing => "Closing…",
+                    Unavailable => &app.detail,
+                    Checking | Ready => "Enter open",
+                };
+                format!("{} · {action}", app.label)
+            }
             Some(Row::Host { name, .. }) => match row_host(name) {
                 Some(host) => {
                     let bin = self

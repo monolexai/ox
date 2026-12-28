@@ -143,6 +143,9 @@ impl BrowserRect {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserTarget {
+    Outside,
+    Key(KeyEvent),
+    Field(usize),
     Query,
     Category(String),
     CategoryCycle,
@@ -192,8 +195,9 @@ impl Overlay {
         self
     }
     pub fn replace_browser(&mut self, view: BrowserView) {
+        let setup = self.session_setup();
         if let Some(browser) = &mut self.browser {
-            browser.replace(view);
+            browser.replace(view, setup);
         } else {
             self.browser = Some(Browser::new(view, crate::workzone_packs::capture()));
         }
@@ -237,7 +241,13 @@ impl Overlay {
         target: &BrowserTarget,
         activate: bool,
     ) -> Option<KeyEvent> {
-        self.browser.as_mut()?.pointer(target, activate)
+        let setup = self.session_setup();
+        let browser = self.browser.as_mut()?;
+        let key = browser.pointer(target, activate);
+        if setup && browser.state.focus != BrowserFocus::Query {
+            browser.state.focus = BrowserFocus::Results;
+        }
+        key
     }
     pub(crate) fn browser_scroll(&mut self, target: Option<&BrowserTarget>, delta: i32) {
         if let Some(browser) = &mut self.browser {
@@ -458,7 +468,8 @@ impl Browser {
         self.state.result_offset.set(Some(start));
         start
     }
-    fn replace(&mut self, mut view: BrowserView) {
+    fn replace(&mut self, mut view: BrowserView, setup: bool) {
+        let offset = self.state.result_offset.get();
         let first_match = self.state.selected == self.visible().iter().find(|row| row.enabled).map(|row| row.id.clone());
         bounded(&mut view);
         self.view = view;
@@ -478,7 +489,8 @@ impl Browser {
         {
             self.state.filter.clear();
         }
-        self.reconcile(first_match);
+        self.reconcile(setup || first_match);
+        if setup { self.state.result_offset.set(offset); }
     }
     pub(super) fn set_query(&mut self, query: &str) {
         if self.state.query.is_empty() && !query.is_empty() {
@@ -608,8 +620,11 @@ impl Browser {
             || (key.code == KeyCode::Enter && matches!(self.state.focus, BrowserFocus::Query | BrowserFocus::Results | BrowserFocus::Primary)
                 && self.selected_row().is_some_and(|row| row.action.is_empty() && row.step.is_none())))
     }
-    pub(super) fn handle(&mut self, key: KeyEvent, kind: Kind) -> OverlayAction {
-        if key.code != KeyCode::Enter { self.state.result_offset.set(None); }
+    pub(super) fn handle(&mut self, key: KeyEvent, kind: Kind, setup: bool) -> OverlayAction {
+        if setup && matches!(key.code, KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Up | KeyCode::Down) {
+            self.state.focus = BrowserFocus::Results;
+        }
+        if !setup && key.code != KeyCode::Enter { self.state.result_offset.set(None); }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.state.focus_mask.get() & (1 << self.state.focus as u8) == 0 {
             self.state.focus = BrowserFocus::Query;
@@ -622,7 +637,7 @@ impl Browser {
                     self.state.filter.clear();
                     self.state.category.clear();
                     self.reconcile(true);
-                } else if self.state.mode == LayoutMode::Browser
+                } else if !setup && self.state.mode == LayoutMode::Browser
                     && self.pack.default_mode() == LayoutMode::Compact
                 {
                     self.state.mode = LayoutMode::Compact;
@@ -631,6 +646,13 @@ impl Browser {
                 }
             }
             KeyCode::Char('c') if ctrl => return OverlayAction::Cancel,
+            KeyCode::Tab | KeyCode::BackTab if setup => {
+                if self.state.focus_mask.get() & (1 << BrowserFocus::Categories as u8) != 0 {
+                    let reverse = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+                    self.move_category(if reverse { -1 } else { 1 });
+                    self.state.focus = BrowserFocus::Results;
+                }
+            }
             KeyCode::Tab | KeyCode::BackTab => self.focus_next(
                 key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT),
             ),
@@ -646,6 +668,7 @@ impl Browser {
             KeyCode::Char('p') if ctrl => self.move_results(-1),
             KeyCode::Char('n') if ctrl => self.move_results(1),
             KeyCode::Char('u') if ctrl => self.set_query(""),
+            KeyCode::Enter if setup => return self.confirm(),
             KeyCode::Enter => match self.state.focus {
                 BrowserFocus::Layout => self.toggle(),
                 BrowserFocus::Categories => self.move_category(1),

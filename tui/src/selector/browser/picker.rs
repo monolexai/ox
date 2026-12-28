@@ -127,7 +127,7 @@ impl Browser {
         }
     }
 
-    fn picker_footer(&self, canvas: &mut Canvas, selected: Option<&BrowserRow>, x: usize, y: usize, width: usize, setup: bool) {
+    fn picker_footer(&self, canvas: &mut Canvas, selected: Option<&BrowserRow>, x: usize, y: usize, width: usize) {
         let end = x+width;
         let mut at = x;
         let alternate = match self.state.focus {
@@ -195,9 +195,9 @@ impl Browser {
             }
             let back = if at+cells(back)<=end {back} else {"Esc"};
             if at+cells(back)<=end {
-                let help = if at+cells(back)+26<=end && (!setup || canvas.hits.iter().any(|hit| hit.target == BrowserTarget::ToggleLayout)) {
+                let help = if at+cells(back)+26<=end {
                     format!("↑↓ Move  Ctrl+B Layout  {back}")
-                } else if setup && at+cells(back)+9<=end { format!("↑↓ Move  {back}") } else { back.to_owned() };
+                } else { back.to_owned() };
                 canvas.put_painted(end-cells(&help), y, presentation::hint(&help));
             }
         }
@@ -256,7 +256,9 @@ impl Browser {
             if rows >= 9 {
                 let description = selected.map(|row| {
                     let id = field(&self.view, row, "model");
-                    if id.is_empty() { self.described(row) } else { format!("{} / {id}", row.category) }
+                    if id.is_empty() { self.described(row) }
+                    else if id.split_once('/').is_some_and(|(provider, _)| provider == row.category) { id.to_owned() }
+                    else { format!("{} / {id}", row.category) }
                 }).unwrap_or_default();
                 lines.insert(0, compact(&description, inner));
             }
@@ -489,8 +491,22 @@ impl Browser {
                 self.shortcuts(&mut canvas, row, pad, rows-2, inner);
             }
         }
-        self.picker_footer(&mut canvas, selected, pad, rows-1, inner, setup);
+        if !setup { self.picker_footer(&mut canvas, selected, pad, rows-1, inner); }
         self.remember_focus(&canvas);
-        canvas.finish(painted)
+        let mut view = canvas.finish(painted);
+        if setup {
+            let mut tools = vec![(KeyCode::Up, "↑"), (KeyCode::Down, "↓")];
+            if facets { tools.push((KeyCode::Tab, "Tab group")); }
+            if selected.is_some() { tools.push((KeyCode::F(1), "F1 details")); }
+            if view.browser_hits.iter().any(|hit| hit.target == BrowserTarget::ToggleLayout) {
+                tools.push((KeyCode::Char('b'), "Ctrl+B layout"));
+            }
+            let back = if !self.state.query.is_empty() { "clear" }
+                else if !self.state.category.is_empty() || !self.state.filter.is_empty() { "all" }
+                else { "back" };
+            view.setup_bar(width, rows, selected.map_or("", |row| verb(&self.view, row)), back, &tools);
+            if let Some(row) = selected { view.setup_primary(&row.id); }
+        }
+        view
     }
 }

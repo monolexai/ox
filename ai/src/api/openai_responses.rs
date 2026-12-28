@@ -314,7 +314,7 @@ pub(crate) fn responses_input(
     Ok((instructions, input))
 }
 
-fn responses_tools(tools: &[ToolSpec], api: Api) -> Value {
+fn responses_tools(tools: &[ToolSpec]) -> Value {
     Value::Array(tools.iter().map(|t| {
         let mut tool = json!({
             "type": "function",
@@ -322,13 +322,11 @@ fn responses_tools(tools: &[ToolSpec], api: Api) -> Value {
             "description": t.description,
             "parameters": t.parameters
         });
-        if api == Api::OpenaiCodexResponses {
-            let required = t.parameters["required"].as_array();
-            if t.parameters["properties"].as_object().is_some_and(|properties|
-                properties.keys().any(|key| !required.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key.as_str()))))
-            ) {
-                tool["strict"] = json!(false);
-            }
+        let required = t.parameters["required"].as_array();
+        if t.parameters["properties"].as_object().is_some_and(|properties|
+            properties.keys().any(|key| !required.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key.as_str()))))
+        ) {
+            tool["strict"] = json!(false);
         }
         tool
     }).collect())
@@ -367,7 +365,7 @@ pub(crate) fn turn_body_for_origin_with_options(
         body["instructions"] = Value::String(instructions);
     }
     if !tools.is_empty() {
-        body["tools"] = responses_tools(tools, origin.api);
+        body["tools"] = responses_tools(tools);
         if stream && origin.provider == "xai" {
             body["stream_tool_calls"] = json!(true);
         }

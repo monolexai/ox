@@ -233,9 +233,13 @@ impl Sides {
     }
 
     pub(crate) fn open_slice(&mut self, side: Side, height: usize) -> SliceId {
+        self.open_viewport_slice(side, height.min(SLICE_MAX))
+    }
+
+    pub(crate) fn open_viewport_slice(&mut self, side: Side, height: usize) -> SliceId {
         self.next_id += 1;
         let id = SliceId(self.next_id);
-        self.zone_mut(side).slices.push(Slice { id, side, rows: vec![Row::default(); height.min(SLICE_MAX)], cadence: None, bottom: false, width_request: None });
+        self.zone_mut(side).slices.push(Slice { id, side, rows: vec![Row::default(); height], cadence: None, bottom: false, width_request: None });
         self.generation += 1;
         id
     }
@@ -265,10 +269,14 @@ impl Sides {
     }
 
     pub(crate) fn resize_slice(&mut self, id: SliceId, height: usize) {
+        self.resize_viewport_slice(id, height.min(SLICE_MAX));
+    }
+
+    pub(crate) fn resize_viewport_slice(&mut self, id: SliceId, height: usize) {
         let Some(slice) = self.slice_mut(id) else {
             return;
         };
-        slice.rows.resize(height.min(SLICE_MAX), Row::default());
+        slice.rows.resize(height, Row::default());
         self.generation += 1;
     }
 

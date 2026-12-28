@@ -213,9 +213,14 @@ impl ListDraft {
         )
     }
 
-    pub(super) fn view_rows(&self, width: usize, height: usize) -> Vec<String> {
+    pub(super) fn select(&mut self, index: usize) {
+        self.index = index.min(self.items.len().saturating_sub(1));
+    }
+
+    pub(super) fn render_into(&self, view: &mut super::OverlayView, width: usize, total: usize, setup: bool) {
+        let height = total.saturating_sub(view.lines.len());
         if height == 0 {
-            return Vec::new();
+            return;
         }
         let title = format!(
             "{} · {} · {}..={} allowed",
@@ -239,6 +244,7 @@ impl ListDraft {
                 let available = height.saturating_sub(rows.len() + usize::from(height > 1));
                 let start = self.index.saturating_sub(available.saturating_sub(1));
                 for (index, value) in self.items.iter().enumerate().skip(start).take(available) {
+                    if setup { view.field_target(view.lines.len() + rows.len(), width, index); }
                     let shown = if matches!(self.item, RuntimeSetupValue::Choice(_)) {
                         self.choices
                             .iter()
@@ -256,13 +262,20 @@ impl ListDraft {
                 }
             }
         }
-        if rows.len() < height {
+        if !setup && rows.len() < height {
             rows.push("Insert add · Delete remove · ↑↓ item · ←→ choice · Enter/Esc done".into());
         }
-        rows.into_iter()
+        view.lines.extend(rows.into_iter()
             .take(height)
             .map(|row| truncate_cells(&safe(&row), width))
-            .collect()
+        );
+        if setup {
+            let mut tools = vec![(KeyCode::Up, "↑"), (KeyCode::Down, "↓"), (KeyCode::Insert, "Ins add"), (KeyCode::Delete, "Del remove")];
+            if matches!(self.item, RuntimeSetupValue::Boolean(_) | RuntimeSetupValue::Choice(_)) {
+                tools.extend([(KeyCode::Left, "←"), (KeyCode::Right, "→")]);
+            }
+            view.setup_bar(width, total, "done", "back", &tools);
+        }
     }
 }
 

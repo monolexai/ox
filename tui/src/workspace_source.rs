@@ -125,6 +125,20 @@ pub struct Completion {
     pub result: Result<Option<Bundle>, String>,
 }
 
+#[derive(Deserialize)]
+pub struct Conversation {
+    pub line: usize,
+    pub session: String,
+    pub machine_id: Option<String>,
+    pub herdr: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Conversations {
+    pub text: String,
+    pub rows: Vec<Conversation>,
+}
+
 pub trait Provider: Send {
     fn catalog(&self) -> Catalog;
     fn refresh(&mut self) -> Result<(), String>;
@@ -137,7 +151,9 @@ pub trait Provider: Send {
     fn set_wake(&mut self, _wake: Wake) {}
     fn tags(&self) -> Option<TagCatalog> { None }
     fn projects(&self) -> Option<TagCatalog> { None }
-    fn project_conversations(&self) -> Option<std::sync::mpsc::Receiver<String>> { None }
+    fn project_conversations(&self) -> Option<std::sync::mpsc::Receiver<Conversations>> { None }
+    fn conversation_here(&self, device: Option<&str>) -> bool { device.is_none() }
+    fn focus_herdr(&self, _row: &Conversation) -> Option<std::sync::mpsc::Receiver<String>> { None }
     fn read_projects(&mut self) {}
     fn tag(&mut self, _request: TagRequest) -> Result<(), String> { Err("Workspace tags are not available".into()) }
     fn sync_row(&self, _projects: bool) -> Option<SyncRow> { None }

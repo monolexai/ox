@@ -60,6 +60,7 @@ pub fn resuming_phase(session: &Session) -> Option<&str> {
 
 pub const NEW_ID: &str = "\u{1}new";
 pub const NEW_LABEL: &str = "New +";
+pub const APPS_ID: &str = "\u{1}terminal-apps";
 
 pub const REFERENCES_ID: &str = "\u{1}references";
 pub const STRUCTURE_ID: &str = "\u{1}structure";
@@ -251,14 +252,42 @@ pub struct Session {
 pub struct Shown {
     pub people: Vec<String>,
     pub reached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<Invitation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    pub id: String,
+    pub expires_at_ms: i64,
+    pub viewers: Vec<Viewer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    pub id: String,
+    pub name: String,
+    pub waiting: bool,
 }
 
 impl Shown {
     pub(crate) fn word(&self) -> String {
+        if self.invitation.as_ref().is_some_and(|i| i.viewers.iter().any(|v| v.waiting)) { return "request to watch".into(); }
         if self.people.is_empty() { "shown".to_owned() } else { format!("shown to {}", self.people.len()) }
     }
 
     pub(crate) fn sentence(&self) -> String {
+        if let Some(invitation) = &self.invitation {
+            let until = chrono::DateTime::from_timestamp_millis(invitation.expires_at_ms)
+                .map(|time| time.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string()).unwrap_or_default();
+            let mut parts = vec![format!("Invitation until {until}")];
+            for person in &invitation.viewers {
+                if person.waiting { parts.push(format!("{} asks to watch", person.name)); }
+            }
+            if !self.reached { parts.push("Reconnecting…".into()); }
+            else if !self.people.is_empty() { parts.push(format!("Watching · {}", self.people.join(", "))); }
+            return parts.join(" · ");
+        }
         match self.people.as_slice() {
             _ if !self.reached => "Shown to whoever has the link, but this machine is not connected now".to_owned(),
             [] => "Shown to whoever has the link · nobody watches now".to_owned(),
@@ -549,7 +578,7 @@ pub struct Collapsed {
 }
 
 impl Collapsed {
-    fn group(&self, id: &str) -> bool {
+    pub(super) fn group(&self, id: &str) -> bool {
         self.groups.contains(id)
     }
 
@@ -633,6 +662,7 @@ impl Offered {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
+    Apps { collapsed: bool },
     App(crate::terminal_source::TerminalApp),
     LiveSection { count: usize },
     LiveRuntime { key: RuntimeKey, count: usize, collapsed: bool, mark: Mark },
@@ -741,7 +771,7 @@ impl Row {
     #[must_use]
     pub fn group_id(&self) -> &str {
         match self {
-            Self::App(_) => "\u{1}terminal-apps",
+            Self::Apps { .. } | Self::App(_) => APPS_ID,
             Self::LiveSection { .. } | Self::LiveRuntime { .. } => UNGROUPED_ID,
             Self::Heading { group, .. } | Self::Session { group, .. } => {
                 group.as_deref().unwrap_or(UNGROUPED_ID)
@@ -761,7 +791,7 @@ impl Row {
     #[must_use]
     pub fn session(&self) -> Option<&SessionId> {
         match self {
-            Self::App(_) => None,
+            Self::Apps { .. } | Self::App(_) => None,
             Self::Heading { .. }
             | Self::LiveSection { .. }
             | Self::LiveRuntime { .. }
@@ -819,7 +849,7 @@ impl Row {
     pub fn is_heading(&self) -> bool {
         matches!(
             self,
-            Self::Heading { .. } | Self::LiveRuntime { .. } | Self::Terminals { .. } | Self::Hosts { .. } | Self::References { .. } | Self::Reference { .. }
+            Self::Heading { .. } | Self::LiveRuntime { .. } | Self::Terminals { .. } | Self::Hosts { .. } | Self::Apps { .. } | Self::References { .. } | Self::Reference { .. }
                 | Self::Workspace { .. } | Self::Bundle { .. }
         )
     }

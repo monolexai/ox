@@ -4,10 +4,11 @@ use crate::terminal_source::{NewLocationsStatus, NewModels, NewModelsStatus, New
 const DIRECTORY: &str = "new-directory";
 const START: &str = "new-start";
 const INSTALL: &str = "new-install-runtimes";
+const MANAGE_AI: &str = "new-manage-ai";
 const PATH: &str = "new-path:";
 const MODEL_ID: &str = "new-model-id:";
 pub(super) const LAUNCHER_SCOPE: &str = "new-runtime-browser";
-pub(super) use crate::selector::{NEW_START as LAUNCHER_START_SCOPE, NEW_OPTIONS as SCOPE};
+pub(super) use crate::selector::NEW_OPTIONS as SCOPE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page { Options, Locations, Prompt, Mode, Model, ModelId, Effort, Path }
@@ -17,6 +18,7 @@ pub(super) struct NewSession {
     group:Option<String>,
     offer: String,
     label: String,
+    default_launch: Option<String>,
     options: Option<NewSessionOptions>,
     directory: Option<PathBuf>,
     prompt: Option<String>,
@@ -45,6 +47,14 @@ fn effort_key(value: &str) -> String {
 }
 
 impl NewSession {
+    fn new(offer: String, label: String) -> Self {
+        Self {
+            launcher: None, group: None, offer, label, default_launch: None, options: None, directory: None,
+            prompt: None, mode: None, model: None, model_unlisted: false, sdk_model: None, reasoning: None,
+            page: Page::Options, notice: String::new(), submitted: false, refresh_pending: false,
+        }
+    }
+
     fn chosen_model(&self) -> Option<&crate::terminal_source::NewModelChoice> {
         let catalog = self.options.as_ref()?.models.as_ref()?;
         if let Some(sdk) = &self.sdk_model {
@@ -79,6 +89,12 @@ impl NewSession {
             .filter(|label| *label != self.label && !self.label.ends_with(&format!(" · {label}")))
             .map_or_else(|| self.label.clone(), |ws| format!("{} · {ws}", self.label));
         let title = |step: &str| format!("New / {step} · {name}");
+        if self.default_launch.is_some() {
+            let help = if self.notice.is_empty() { "Open a new session using this workspace’s defaults." } else { &self.notice };
+            return Overlay::value_menu(&title("Session settings"), vec![
+                item(START, "Start", &self.label, "start", help),
+            ]).headed(("Setting", "Value")).scoped_to(SCOPE);
+        }
         if self.page == Page::ModelId {
             return Overlay::input(&title("Model ID"), MODEL_ID,
                 self.model.as_deref().unwrap_or(""),
@@ -143,9 +159,9 @@ impl NewSession {
             Page::Prompt | Page::Mode => {
                 let choices = options.and_then(|options| if self.page == Page::Prompt { options.prompts.as_ref() } else { options.modes.as_ref() });
                 if let Some(choices) = choices {
-                    for (index, choice) in choices.choices.iter().enumerate() {
+                    for choice in &choices.choices {
                         let detail = choice.refused.as_ref().or(choice.detail.as_ref()).cloned().unwrap_or_default();
-                        rows.push(item(format!("new-choice:{index}").as_str(),
+                        rows.push(item(&format!("new-choice:{}", choice.name),
                             &choice.label, &detail, "choose", format!("{}\n{detail}", choice.label)));
                     }
                     rows.extend(choices.notes.iter().map(|note| item("", "Note", note, "", note)));
@@ -193,8 +209,8 @@ impl NewSession {
             Page::Mode | Page::Prompt => {
                 let (choices, current) = if self.page == Page::Mode { (options.and_then(|o| o.modes.as_ref()), &self.mode) }
                     else { (options.and_then(|o| o.prompts.as_ref()), &self.prompt) };
-                let position = choices.and_then(|list| list.choices.iter().position(|choice| current.as_ref() == Some(&choice.name)));
-                format!("new-choice:{}", position.unwrap_or(0))
+                current.as_deref().or_else(|| choices?.choices.first().map(|row| row.name.as_str()))
+                    .map(|name| format!("new-choice:{name}")).unwrap_or_default()
             }
             Page::Path | Page::ModelId => unreachable!(),
         };
@@ -279,6 +295,13 @@ impl UiLoop {
             last = Some(group);
             grouped.push(row);
         }
+        if let Some(app) = self.sidebar.as_ref().and_then(|panel| panel.ai_manager()) {
+            grouped.insert(0, BrowserRow {
+                id: MANAGE_AI.into(), action: MANAGE_AI.into(), label: app.label.clone(),
+                description: "Install AI tools and configure their commands and presets".into(),
+                enabled: true, always: true, primary: "Open".into(), ..Default::default()
+            });
+        }
         let status = match self.terminals.offers_readiness() {
             crate::terminal_source::OfferReadiness::Ready => String::new(),
             crate::terminal_source::OfferReadiness::Loading => "Reading available runtimes…".into(),
@@ -340,7 +363,10 @@ impl UiLoop {
         self.terminals.read_offers();
         self.refresh_offers_with(true);
         let view = self.new_launcher_view();
-        self.overlay = Some(Overlay::value_menu("New", Vec::new()).with_browser(view).scoped_to(LAUNCHER_SCOPE));
+        let selected = view.rows.iter().find(|row| row.enabled && !row.always).map(|row| row.action.clone());
+        let mut launcher = Overlay::value_menu("New", Vec::new()).with_browser(view).scoped_to(LAUNCHER_SCOPE);
+        if let Some(action) = selected { launcher.select_value(&action); }
+        self.overlay = Some(launcher);
         self.cancel_closed_new_session();
         self.sides.focus(None);
         self.refocus_sidebar = true;
@@ -348,6 +374,16 @@ impl UiLoop {
     }
 
     pub(super) fn choose_new_runtime(&mut self, value: &str) {
+        if value == MANAGE_AI {
+            if let Some(id) = self.sidebar.as_ref().and_then(|panel| panel.ai_manager()).map(|app| app.id.clone()) {
+                self.overlay = None;
+                self.new_harness_group = None;
+                self.begin_app(&id);
+            } else {
+                self.open_runtimes(None);
+            }
+            return;
+        }
         if value == INSTALL {
             self.open_runtimes(None);
             return;
@@ -355,12 +391,14 @@ impl UiLoop {
         let again = value.to_owned();
         if !self.making_admitted(move |ui| ui.choose_new_runtime(&again)){return;}
         self.refresh_offers_with(true);
-        let Some(offer) = self.new_launcher_choices().into_iter().find(|offer| offer.name == value) else {
+        let host = self.sidebar.as_ref().and_then(|panel| panel.declared_new_host(value));
+        let label = host.map(str::to_owned).or_else(|| self.new_launcher_choices().into_iter().find(|offer| offer.name == value).map(|row| row.label));
+        let Some(label) = label else {
             self.open_new_launcher();
             self.transcript.show_warning("The selected runtime is no longer offered");
             return;
         };
-        let declared = self.sidebar.as_ref().and_then(|panel| panel.declared_new_host(value)).is_some();
+        let declared = host.is_some();
         let previous = self.overlay.take();
         if !declared && self.terminals.offer_requires_choices(value) {
             if !self.begin_offer_step(value) {
@@ -375,19 +413,22 @@ impl UiLoop {
             else if self.overlay.is_none() { self.overlay = previous; }
             return;
         }
-        let mut overlay = Overlay::value_menu(&format!("New / Session settings · {}", offer.label), vec![
-            item(&offer.name, "Start", offer.label, "start", "Open a new session using this workspace’s defaults."),
-        ]).headed(("Setting", "Value")).scoped_to(LAUNCHER_START_SCOPE);
-        if let Some(previous) = previous { overlay.set_parent(previous); }
-        self.overlay = Some(overlay);
-        self.refocus_sidebar = true;
-        self.dirty = true;
+        let mut state = NewSession::new(value.into(), label);
+        state.launcher = previous;
+        state.group = self.new_harness_group.take();
+        state.default_launch = Some(value.into());
+        if declared && self.terminals.offers_readiness() == crate::terminal_source::OfferReadiness::Loading {
+            state.notice = "You can start with defaults while 02 reads the runtime settings.".into();
+        }
+        self.new_session = Some(state);
+        self.show_new_session(None);
     }
 
-    pub(super) fn start_new_launcher_choice(&mut self, value: &str) {
+    fn start_new_launcher_choice(&mut self, value: &str) {
         let again = value.to_owned();
         if !self.making_admitted(move |ui| ui.start_new_launcher_choice(&again)){return;}
-        let group=self.new_harness_group.take();
+        let group = self.new_session.take().and_then(|state| state.group);
+        self.terminals.cancel_new_session_options();
         self.overlay = None;
         if let Some(host) = self.sidebar.as_ref().and_then(|panel| panel.declared_new_host(value)).map(str::to_owned) {
             if let Some(bin) = crate::live::declared_bin(&host) {
@@ -412,8 +453,7 @@ impl UiLoop {
             Err(error) => { self.transcript.show_warning(&format!("New: {error}")); self.dirty = true; true }
             Ok(true) => {
                 let label = self.terminals.offers().into_iter().find(|row| row.name == offer).map_or_else(|| offer.to_owned(), |row| row.label);
-                self.new_session = Some(NewSession { launcher: None, group:None, offer: offer.into(), label, options: None, directory: None,
-                    prompt: None, mode: None, model: None, model_unlisted: false, sdk_model: None, reasoning: None, page: Page::Options, notice: String::new(), submitted: false, refresh_pending: false });
+                self.new_session = Some(NewSession::new(offer.into(), label));
                 self.show_new_session(None);
                 true
             }
@@ -439,6 +479,16 @@ impl UiLoop {
         self.dirty = true;
     }
 
+    fn host_settings_offer(&self) -> Option<String> {
+        let state = self.new_session.as_ref()?;
+        let panel = self.sidebar.as_ref()?;
+        let host = panel.declared_new_host(&state.offer)?;
+        let (name, bin) = self.terminals.offers().into_iter().find_map(|row| {
+            self.local_ox_root_bin(&row.name).map(|bin| (row.name, bin))
+        })?;
+        (crate::live::declared_bin(host)? == bin).then_some(name)
+    }
+
     pub(super) fn poll_new_session_options(&mut self) {
         if self.overlay.as_ref().is_some_and(|overlay| overlay.in_scope(LAUNCHER_SCOPE)) {
             self.refresh_offers();
@@ -452,6 +502,16 @@ impl UiLoop {
         }
         if self.new_session.as_ref().is_none_or(|state| state.submitted) { return; }
         if self.overlay.as_ref().is_none_or(|overlay| !overlay.in_scope(SCOPE)) { self.cancel_closed_new_session(); return; }
+        if let Some(offer) = self.host_settings_offer() {
+            let result = self.terminals.begin_new_session_options(&offer, None);
+            let state = self.new_session.as_mut().expect("active session");
+            state.offer = offer;
+            match result {
+                Ok(true) => {}
+                Ok(false) => { state.notice.clear(); state.refresh_pending = true; }
+                Err(reason) => { state.notice = reason; state.refresh_pending = true; }
+            }
+        }
         if self.new_session.as_ref().is_some_and(|state| state.refresh_pending && !matches!(state.page, Page::Path | Page::ModelId))
             && self.overlay.as_ref().is_some_and(|overlay| !overlay.detail_open()) {
             self.refresh_new_session();
@@ -467,6 +527,7 @@ impl UiLoop {
             options.validate().map(|()| options)
         }) {
             Ok(options) => {
+                state.default_launch = None;
                 if state.options.as_ref().is_none_or(|old| old.token != options.token) {
                     state.prompt = None;
                     if state.mode.as_ref().is_some_and(|name| options.modes.as_ref().is_none_or(|choices|
@@ -568,6 +629,10 @@ impl UiLoop {
             "new-current" => { self.read_new_directory(None); return; }
             "new-reload" => { let directory = state.directory.clone(); self.read_new_directory(directory); return; }
             START => {
+                if let Some(value) = state.default_launch.clone() {
+                    self.start_new_launcher_choice(&value);
+                    return;
+                }
                 if state.options.is_none() { return; }
                 let selection = match state.selection() {
                     Ok(selection) => selection,
@@ -663,8 +728,8 @@ impl UiLoop {
             }
             _ if value.starts_with("new-choice:") => {
                 let choices = state.options.as_ref().and_then(|options| if state.page == Page::Prompt { options.prompts.as_ref() } else { options.modes.as_ref() });
-                let choice = value.trim_start_matches("new-choice:").parse::<usize>().ok()
-                    .and_then(|index| choices?.choices.get(index));
+                let choice = value.strip_prefix("new-choice:")
+                    .and_then(|name| choices?.choices.iter().find(|choice| choice.name == name));
                 if let Some(choice) = choice {
                     if state.page == Page::Prompt { state.prompt = Some(choice.name.clone()); }
                     else { state.mode = Some(choice.name.clone()); }

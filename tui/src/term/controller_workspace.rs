@@ -9,13 +9,16 @@ const CHOOSE: &str = "/workspace-source ";
 const FORGET: &str = "/workspace-source-forget ";
 const VIEW: &str = "/workspace-sources-view ";
 const MACHINE_MOVE: &str = "/workspace-machine-move ";
+const WINDOWS: &str = "/workspace-ox-windows";
+const WINDOW_MODE: &str = "/workspace-ox-mode ";
+const WINDOW_MACHINE: &str = "/workspace-ox-machine ";
 const TAG: &str = "/workspace-tag ";
 const TAG_NEW: &str = "/workspace-tag-new ";
 const TAG_RENAME: &str = "/workspace-tag-rename ";
 const TAG_FOLD_OTHERS: &str = "/workspace-tag-fold-others ";
 const SYNC_TAGS: &str = "/workspace-tags-sync";
 const SYNC_PROJECTS: &str = "/workspace-projects-sync";
-const CONVERSATIONS: &str = "Conversations at work";
+pub(super) const CONVERSATIONS: &str = "Conversations at work";
 const WS_NEW: &str = "/workspace-ws-new";
 const WS_NEW_INPUT: &str = "/workspace-ws-new ";
 const LOCAL_DEVICE: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
@@ -80,7 +83,9 @@ pub(super) struct State {
     landing: Option<Role>,
     port: Option<(String, String)>,
     by_project: bool,
-    conversations: Option<std::sync::mpsc::Receiver<String>>,
+    conversations: Option<std::sync::mpsc::Receiver<crate::workspace_source::Conversations>>,
+    conversation_rows: Vec<crate::workspace_source::Conversation>,
+    focus_result: Option<std::sync::mpsc::Receiver<String>>,
     pub(super) view: Arranged,
     tag_status: String,
     held_choice: Option<(u64, String)>,
@@ -124,6 +129,7 @@ impl Painted {
     }
 }
 fn choice_id(value: &str) -> Option<String> {
+    if value == WINDOWS { return Some("@ox-windows".into()); }
     if value == REFRESH { return Some("@refresh".into()); }
     if value == WS_NEW { return Some("@ws-new".into()); }
     if value == SYNC_TAGS { return Some("@sync-tags".into()); }
@@ -205,6 +211,7 @@ impl UiLoop {
                     ..Default::default()
                 });
             }
+            items.push(Item { description: format!("Write access on {LOCAL_DEVICE}"), ..menu_row("Additional OX windows…", WINDOWS) });
             items.push(menu_row("Refresh machines", REFRESH));
             items.extend(self.sync_item(false));
             items.extend(self.sync_item(true));
@@ -246,7 +253,74 @@ impl UiLoop {
         self.menu_object = None;
         self.sides.focus(None);
     }
+    fn window_access_menu(&mut self, command: &str) {
+        if self.client.is_observing() {
+            self.transcript.show_warning("Change access for additional windows in the first OX window.");
+            return;
+        }
+        let Ok(catalog) = self.workspace_catalog() else { return; };
+        let machines = || catalog.choices.iter().filter(|row| row.depth == 0 && row.kind == ChoiceKind::Expand);
+        let result = if let Some(mode @ ("off" | "selected" | "all")) = command.strip_prefix(WINDOW_MODE) {
+            crate::settings::set_display("second-window", mode)
+        } else if let Some(key) = command.strip_prefix(WINDOW_MACHINE) {
+            let (mode, saved) = crate::settings::window_access();
+            if mode != "selected" {
+                Ok(())
+            } else if saved.get(key).is_some_and(|value| value.is_string()) {
+                crate::settings::set_window_machine(key, None)
+            } else if let Some(row) = machines().find(|row| row.id == key) {
+                crate::settings::set_window_machine(key, Some(&row.label))
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(reason) = result { self.transcript.show_warning(&reason); }
+        let (mode, mut saved) = crate::settings::window_access();
+        let mut items = Vec::new();
+        for (value, label, detail) in [
+            ("off", "Off", "Only the first OX window can write"),
+            ("selected", "Selected machines", "Choose below · unverified windows, including SSH, can only read"),
+            ("all", "All windows", "Includes ordinary SSH connections"),
+        ] {
+            let mark = if mode == value { "●" } else { "○" };
+            items.push(Item { description: detail.into(), ..menu_row(&format!("{mark} {label}"), &format!("{WINDOW_MODE}{value}")) });
+        }
+        if mode == "selected" {
+            for row in machines() {
+                let allowed = saved.remove(&row.id).is_some_and(|label| label.is_string());
+                let access = if allowed { "Can write" } else { "Read only" };
+                let offline = if row.enabled { "" } else { " · offline" };
+                items.push(Item { description: format!("{access}{offline} · Enter to change"),
+                    ..menu_row(&row.label, &format!("{WINDOW_MACHINE}{}", row.id)) });
+            }
+            for (key, label) in saved {
+                if let Some(name) = label.as_str() {
+                    items.push(Item { description: "Saved permission · Enter to remove".into(),
+                        ..menu_row(name, &format!("{WINDOW_MACHINE}{key}")) });
+                }
+            }
+            if !items.iter().any(|item| item.value.starts_with(WINDOW_MACHINE)) {
+                items.push(menu_row("No other machines listed. Refresh Machines to try again.", ""));
+            }
+        }
+        items.push(Item { description: "Reopen the window after granting access".into(), ..menu_row("New permissions", "") });
+        items.push(menu_row("Machines…", OPEN));
+        let mut menu = Overlay::value_menu(&format!("Additional OX windows on {LOCAL_DEVICE}"), items);
+        if command == WINDOWS { menu.select_value(&format!("{WINDOW_MODE}{mode}")); }
+        else { menu.select_value(command); }
+        self.overlay = Some(menu);
+        self.workspace_sources.picker = false;
+        self.menu_object = None;
+        self.sides.focus(None);
+        self.dirty = true;
+    }
     pub(super) fn workspace_source_command(&mut self, command: &str) -> bool {
+        if command == WINDOWS || command.starts_with(WINDOW_MODE) || command.starts_with(WINDOW_MACHINE) {
+            self.window_access_menu(command);
+            return true;
+        }
         if command == OPEN || command == REFRESH {
             if !self.source_pending() {
                 let result = self.workspace_sources.provider.as_mut().ok_or_else(|| "Machine sources are not configured".to_owned())
@@ -605,6 +679,7 @@ impl UiLoop {
                 description: "on this computer, under the same number".into(), search: "open port tunnel".into(), ..Default::default() });
         }
         if let Some(host) = sources::main_host(&catalog, choice) { items.extend(self.tag_items(&host.id)); }
+        items.push(menu_row("Additional OX windows…", WINDOWS));
         items.push(menu_row("Machines…", OPEN));
         self.overlay = Some(Overlay::value_menu(&row.label, items));
         self.workspace_sources.picker = false;
@@ -710,6 +785,8 @@ impl UiLoop {
                 self.refocus_sidebar = true;
             }
             Asked::Conversations => {
+                self.workspace_sources.conversation_rows.clear();
+                self.workspace_sources.focus_result = None;
                 if self.workspace_sources.conversations.is_none() {
                     self.workspace_sources.conversations = self.workspace_sources.provider.as_ref()
                         .and_then(|provider| provider.project_conversations());
@@ -821,17 +898,59 @@ impl UiLoop {
             panel.set_sources(&mut self.sides, catalog, pending);
         }
     }
+    fn conversation_tab(&self, row: &crate::workspace_source::Conversation) -> Option<crate::sidebar::SessionId> {
+        let provider = self.workspace_sources.provider.as_ref()?;
+        if !provider.conversation_here(row.machine_id.as_deref()) { return None }
+        let id = crate::sidebar::SessionId::from_selector(&row.session)?;
+        self.terminals.host_pane(&id).map(|_| id)
+    }
+
+    pub(super) fn focus_conversation(&mut self, line: usize) {
+        let Some(row) = self.workspace_sources.conversation_rows.iter().find(|row| row.line == line) else { return };
+        if let Some(id) = self.conversation_tab(row) {
+            self.overlay = None;
+            self.refocus_sidebar = false;
+            self.bind(id);
+        } else if let Some(overlay) = self.overlay.as_mut() {
+            if row.herdr {
+                self.workspace_sources.focus_result = self.workspace_sources.provider.as_ref().and_then(|p| p.focus_herdr(row));
+            }
+            let status = if self.workspace_sources.focus_result.is_some() { "Selecting in Herdr…" } else { "Tab closed" };
+            overlay.reader_status(status.into());
+        }
+        self.dirty = true;
+    }
+
     pub(super) fn poll_workspace_sources(&mut self) {
-        if let Some(read) = &self.workspace_sources.conversations {
+        if let Some(read) = &self.workspace_sources.focus_result {
             let answer = match read.try_recv() {
                 Ok(text) => Some(text),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("The conversation list did not arrive.".into()),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("Could not reach Herdr".into()),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             };
             if let Some(text) = answer {
-                self.workspace_sources.conversations = None;
+                self.workspace_sources.focus_result = None;
                 if let Some(overlay) = self.overlay.as_mut().filter(|o| o.in_scope(CONVERSATIONS)) {
-                    overlay.child_reader_text(text);
+                    overlay.reader_status(text);
+                    self.dirty = true;
+                }
+            }
+        }
+        if let Some(read) = &self.workspace_sources.conversations {
+            let answer = match read.try_recv() {
+                Ok(page) => Some(page),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(crate::workspace_source::Conversations {
+                    text: "The conversation list did not arrive.".into(), rows: Vec::new(),
+                }),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(page) = answer {
+                self.workspace_sources.conversations = None;
+                let rows: Vec<_> = page.rows.into_iter().filter(|row| row.herdr || self.conversation_tab(row).is_some()).collect();
+                if let Some(overlay) = self.overlay.as_mut().filter(|o| o.in_scope(CONVERSATIONS)) {
+                    overlay.child_reader_text(page.text);
+                    overlay.reader_links(rows.iter().map(|row| row.line).collect());
+                    self.workspace_sources.conversation_rows = rows;
                     self.dirty = true;
                 }
             }

@@ -1707,6 +1707,9 @@ impl UiLoop {
                 items.push(menu_row(canonical_save::SAVE_CONVERSATION, "/sidebar save-conversation"));
                 if turn {
                     items.push(menu_row(canonical_save::SAVE_TURN, "/sidebar save-turn"));
+                    if let Some(session) = self.active_session().filter(|session| self.terminals.shows(session)) {
+                        items.extend(self.message_items(&session));
+                    }
                 }
             }
         }

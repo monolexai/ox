@@ -5,7 +5,6 @@ use std::path::Path;
 
 const SEARCH_PROMPT: &str = "> ";
 pub(crate) const NEW_OPTIONS: &str = "new-session-options";
-pub(crate) const NEW_START: &str = "new-runtime-start";
 pub(crate) const NEW_SETUP: &str = "new-runtime-setup";
 
 pub(crate) fn input_tail(value: &str, width: usize) -> String {
@@ -27,6 +26,7 @@ fn help_lines(text: &str, width: usize) -> Vec<String> {
 pub(crate) mod presentation;
 pub mod browser;
 pub mod browser_adapters;
+mod setup;
 mod runtime_plugins;
 mod runtime_setup;
 mod runtimes;
@@ -109,6 +109,7 @@ pub enum Kind {
 #[derive(Debug)]
 pub struct Overlay {
     browser: Option<browser::Browser>,
+    setup_press: Option<browser::BrowserTarget>,
     parent: Option<Box<Overlay>>,
     detail: Option<crate::ui::detail::Detail>,
     pub title: String,
@@ -242,6 +243,17 @@ impl Overlay {
             format!("{title} · Read-only"), "Reading conversation…",
         ));
         overlay
+    }
+
+    pub(crate) fn reader_links(&mut self, lines: Vec<usize>) {
+        if let Some(detail) = &mut self.detail {
+            if !lines.is_empty() { detail.heading = self.title.clone(); }
+            detail.links = lines;
+        }
+    }
+
+    pub(crate) fn reader_status(&mut self, status: String) {
+        if let Some(detail) = &mut self.detail { detail.status = status; }
     }
 
     pub(crate) fn child_reader_text(&mut self, text: String) {
@@ -431,6 +443,7 @@ impl Overlay {
         } else {
             let selected = self.selected_value();
             next.filter = std::mem::take(&mut self.filter);
+            next.setup_press = self.setup_press.take();
             next.index = self.index.min(next.filtered().len().saturating_sub(1));
             next.select_value(&selected);
             *self = next;
@@ -671,6 +684,7 @@ impl Overlay {
     }
 
     pub fn push_filter(&mut self, text: &str) {
+        self.cancel_setup_press();
         if let Some(browser) = &mut self.browser { browser.paste(text); return; }
         if self.kind == Kind::RuntimeSetup { self.runtime_setup_paste(text); return; }
         if self.kind == Kind::Runtimes { return; }
@@ -757,7 +771,7 @@ impl Overlay {
         overlay
     }
 
-    pub(crate) fn session_setup(&self) -> bool { self.in_scope(NEW_OPTIONS) || self.in_scope(NEW_START) }
+    pub(crate) fn session_setup(&self) -> bool { self.in_scope(NEW_OPTIONS) }
     pub(crate) fn new_runtime_setup(&self) -> bool { self.in_scope(NEW_SETUP) }
 
     pub(crate) fn headed(mut self, headings: (&'static str, &'static str)) -> Self { self.headings = headings; self }
@@ -937,6 +951,7 @@ impl Overlay {
             .unwrap_or(0);
         Self {
             browser: None,
+            setup_press: None,
             parent:None,
             detail: None,
             title: title.into(),
@@ -1034,6 +1049,12 @@ impl Overlay {
         }
         if self.kind == Kind::Resume {
             return self.filtered_resume();
+        }
+        if self.session_setup() {
+            let query = self.filter.to_lowercase();
+            return self.items.iter().filter(|item| {
+                item.label.to_lowercase().contains(&query) || item.description.to_lowercase().contains(&query)
+            }).collect();
         }
         let q = self.filter.to_ascii_lowercase();
         self.items
@@ -1142,8 +1163,16 @@ impl Overlay {
     #[must_use]
     pub fn view(&self, width: usize, height: usize) -> OverlayView {
         if let Some(detail) = &self.detail {
-            let mut view = detail.view(width, height);
-            if self.session_setup() { view.lines.resize(height, String::new()); }
+            let mut view = detail.view(width, height, self.new_flow());
+            if self.new_flow() {
+                if detail.finding() {
+                    view.setup_bar(width, height, "next", "end find", &[]);
+                } else {
+                    view.setup_bar(width, height, "", "back", &[(KeyCode::Up, "↑"), (KeyCode::Down, "↓"),
+                        (KeyCode::Char('f'), "Ctrl+Shift+F find"), (KeyCode::Char('x'), "Ctrl+X copy"),
+                        (KeyCode::PageUp, "PgUp"), (KeyCode::PageDown, "PgDn")]);
+                }
+            }
             return view;
         }
         if let Some((rows, offset)) = &self.native_rows {
@@ -1405,7 +1434,7 @@ impl Overlay {
         let selected = filtered.get(self.index);
         if height >= 10 { push_border(&mut view.lines, &mut view.border_rows, width); }
         if height >= 3 { view.lines.push(presentation::fit_cell(&self.title, width)); }
-        if height >= 7 || editing {
+        if height >= 7 || editing || !self.filter.is_empty() && height >= 4 {
             let value = self.filter.replace('\n', " ↵ ").replace('\t', " ⇥ ");
             let text = input_tail(&value, width.saturating_sub(3));
             view.search_row = Some(view.lines.len());
@@ -1417,32 +1446,22 @@ impl Overlay {
         let hint_rows = if height >= 13 { 3 } else if height >= 10 { 2 } else if height >= 5 { 1 } else { 0 };
         let footer = height.saturating_sub(1);
         let list_end = footer.saturating_sub(hint_rows);
-        if !editing && height > 1 {
+        if !editing {
             self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, list_end + 1);
-            view.lines.resize(list_end, String::new());
+            view.lines.resize(list_end.max(1), String::new());
         }
         let space = footer.saturating_sub(view.lines.len());
         view.lines.extend(help_lines(help, width.saturating_sub(2)).into_iter().take(space).map(|line| format!("  {line}")));
-        if height >= 2 {
-            view.lines.resize(footer, String::new());
-            let enter = if editing { "Enter apply".into() } else {
-                selected.filter(|row| !row.status.is_empty()).map_or_else(String::new, |row| format!("Enter {}", row.status))
-            };
-            let clearing = !editing && !self.filter.is_empty();
-            let back = if clearing { "Esc clear" } else { "Esc back" };
-            let mut keys = Vec::new();
-            if !enter.is_empty() { keys.push(enter.as_str()); }
-            let movement = if editing { "Ctrl+U clear" } else { "↑↓ move" };
-            let mut extras = vec![movement];
-            if !editing && !clearing && self.index > 0 && self.items.first().is_some_and(|row| row.status == "start") {
-                extras.insert(0, "Home → Start");
+        if editing {
+            view.setup_bar(width, height, "apply", "back", &[(KeyCode::Char('u'), "Ctrl+U clear"), (KeyCode::F(1), "F1 details")]);
+        } else {
+            let mut tools = vec![(KeyCode::Up, "↑"), (KeyCode::Down, "↓")];
+            if self.filter.is_empty() && self.items.first().is_some_and(|row| row.status == "start") {
+                tools.push((KeyCode::Home, "Home → Start"));
             }
-            extras.push("F1 details");
-            for key in extras {
-                if cells(&keys.join(" · ")) + cells(key) + cells(back) + 6 <= width { keys.push(key); }
-            }
-            keys.push(back);
-            view.lines.push(presentation::fit_cell(&keys.join(" · "), width));
+            if selected.is_some_and(|row| !row.help.is_empty()) { tools.push((KeyCode::F(1), "F1 details")); }
+            let action = selected.map_or("", |row| row.status.as_str());
+            view.setup_bar(width, height, action, if self.filter.is_empty() { "back" } else { "clear" }, &tools);
         }
         view.lines.resize(height, String::new());
         view
@@ -1941,6 +1960,7 @@ impl Overlay {
     }
 
     pub fn handle(&mut self, key: KeyEvent) -> OverlayAction {
+        self.cancel_setup_press();
         if key.code != KeyCode::Enter { self.pointer_anchor = None; }
         if let Some((rows, offset)) = self.native_rows.as_mut() {
             match key.code {
@@ -1955,7 +1975,7 @@ impl Overlay {
             return OverlayAction::Redraw;
         }
         let settings=matches!(self.kind, Kind::Settings | Kind::Skills | Kind::Scoped);
-        if self.detail.is_some() && (self.browser.is_some() || settings) {
+        if self.detail.is_some() && (self.browser.is_some() || settings || self.new_flow()) {
             if key.code == KeyCode::F(1) {
                 self.detail = None;
                 return OverlayAction::Redraw;
@@ -1977,12 +1997,13 @@ impl Overlay {
             return OverlayAction::Redraw;
         }
         if let Some(detail) = &mut self.detail { return detail.handle(key); }
+        let setup = self.session_setup();
         if let Some(browser) = &mut self.browser {
             if browser.inspecting(key) {
                 self.detail = Some(browser.inspect(&self.title));
                 return OverlayAction::Redraw;
             }
-            return browser.handle(key, self.kind);
+            return browser.handle(key, self.kind, setup);
         }
         if settings && key.code == KeyCode::F(1) {
             if let Some(item)=self.filtered().get(self.index) {
@@ -2087,6 +2108,14 @@ impl Overlay {
             }
             KeyCode::Esc if self.session_setup() && !self.filter.is_empty() => {
                 self.rebuild_keeping_selection(|overlay| overlay.filter.clear());
+                OverlayAction::Redraw
+            }
+            KeyCode::Char('u') if self.session_setup() && ctrl => {
+                self.rebuild_keeping_selection(|overlay| overlay.filter.clear());
+                OverlayAction::Redraw
+            }
+            KeyCode::Backspace if self.session_setup() => {
+                self.rebuild_keeping_selection(|overlay| { overlay.filter.pop(); });
                 OverlayAction::Redraw
             }
             KeyCode::Esc => OverlayAction::Cancel,
@@ -2497,7 +2526,8 @@ impl Overlay {
 
     pub(crate) fn highlight(&mut self, index: usize) -> bool {
         if let Some(browser) = &mut self.browser { return browser.highlight(index); }
-        if self.detail.is_some() || index >= self.filtered().len() || index == self.index {
+        if let Some(detail) = &self.detail { return detail.highlight(index); }
+        if index >= self.filtered().len() || index == self.index {
             return false;
         }
         if matches!(self.kind, Kind::Help | Kind::Menu) {
@@ -3026,6 +3056,10 @@ impl Overlay {
         let shown = self.filtered();
         if shown.is_empty() {
             self.index = 0;
+            return;
+        }
+        if self.new_flow() {
+            self.index = self.index.saturating_add_signed(delta as isize).min(shown.len() - 1);
             return;
         }
         let step = |from: usize| {

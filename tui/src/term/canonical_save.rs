@@ -443,11 +443,13 @@ impl UiLoop {
     }
 
     pub(super) fn hold_turn(&mut self, at: Option<(u16, u16)>) -> bool {
-        self.saves.menu_turn = at.and_then(|(row, _)| self.turn_record_at(row));
+        let (record, texts) = at.and_then(|(row, _)| self.turn_record_at(row)).unzip();
+        self.showing.texts = texts.unwrap_or_default();
+        self.saves.menu_turn = record;
         self.saves.menu_turn.is_some()
     }
 
-    fn turn_record_at(&self, row: u16) -> Option<canonical_core::record::CanonicalRecordIdV1> {
+    fn turn_record_at(&self, row: u16) -> Option<(canonical_core::record::CanonicalRecordIdV1, Vec<String>)> {
         let geometry = self.content_geometry.as_ref()?;
         let row = usize::from(row);
         if self.native.is_some() || row < geometry.top || row >= geometry.top + geometry.visible {
@@ -459,13 +461,14 @@ impl UiLoop {
         } else {
             conversation.block_at(geometry.source_row(row)?,if geometry.width>0 {geometry.width}else{self.view.main_width()})?
         };
-        let window = self.display.as_ref()?.loaded_window()?;
+        let display = self.display.as_ref()?;
+        let window = display.loaded_window()?;
         let block = window.blocks.iter().find(|block| block.id.as_str() == block_id)?;
         match &block.block {
             canonical_core::live_view::display_block::DisplayBlockKindV1::Turn { turn }
                 if crate::display::is_conversation_turn(turn) =>
             {
-                Some(block.evidence.record_id.clone())
+                Some((block.evidence.record_id.clone(), display.message_texts(turn)))
             }
             _ => None,
         }

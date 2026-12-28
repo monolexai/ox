@@ -454,7 +454,8 @@ impl RuntimeClient {
         transport: crate::terminal_source::RemoteOxTransport,
     ) -> Result<Self, String> {
         let profile = accept_hello(&transport.hello)?;
-        if profile.session.attached {
+        let observing = transport.hello["observing"] == true;
+        if profile.session.attached && !observing {
             return Err(ATTACHED.into());
         }
         Ok(Self {
@@ -475,8 +476,8 @@ impl RuntimeClient {
             socket_path: None,
             profile,
             unattached: false,
-            observing: false,
-            shared_input: false,
+            observing,
+            shared_input: observing && transport.hello["secondWindow"] == "all",
             owned_fresh_stdio: false,
             remote: true,
         })
@@ -1183,8 +1184,8 @@ impl RuntimeClient {
             return Err(SendFailure::before_write(UNATTACHED.into()));
         }
         if self.observing && session_input(&intent) {
-            let taken = self.take_session_writer();
-            if !self.shared_input || !crate::settings::share_window_input() || !matches!(intent,
+            let taken = if self.remote { Err(ATTACHED.to_owned()) } else { self.take_session_writer() };
+            if !self.shared_input || (!self.remote && !crate::settings::share_window_input()) || !matches!(intent,
                 Intent::Prompt { .. } | Intent::Steer { .. } | Intent::FollowUp { .. }
                 | Intent::SubmitQueued { .. } | Intent::Abort | Intent::SetModel { .. }
                 | Intent::SetModelAndThinking { .. } | Intent::SetThinkingLevel { .. }

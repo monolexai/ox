@@ -133,6 +133,22 @@ impl DisplaySession {
             else { std::borrow::Cow::Owned(joined(&self.pages, read, self.more_before, self.more_after).0) })
     }
 
+    pub(crate) fn message_texts(&self, turn: &canonical_core::live_view::display_block::DisplayTurnV1) -> Vec<String> {
+        use super::payload::PayloadRender;
+        use canonical_core::live_view::display_block::DisplayTurnBlockV1;
+        use canonical_core::types::Role;
+        if !matches!(turn.role, Role::User | Role::Assistant) { return Vec::new(); }
+        turn.blocks.iter().filter_map(|block| {
+            let DisplayTurnBlockV1::Text { value, .. } = block else { return None };
+            let text = match self.payloads.render(value, true, self.limits.payload_chunk_bytes) {
+                PayloadRender::Inline(text) => super::clean(text.as_str()?),
+                PayloadRender::Ready(bytes) => super::clean(&serde_json::from_slice::<String>(bytes).ok()?),
+                PayloadRender::Deferred { .. } => return None,
+            };
+            (!text.trim().is_empty() && !text.trim_start().starts_with("[external_agent_reasoning ")).then_some(text)
+        }).collect()
+    }
+
     pub(crate) fn shows_record(&self, record: &canonical_core::record::CanonicalRecordIdV1) -> bool {
         self.pages.iter().chain(self.accepted.iter())
             .any(|page| page.window().blocks.iter().any(|block| block.evidence.record_id == *record))

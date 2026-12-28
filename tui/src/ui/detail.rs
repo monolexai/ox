@@ -13,6 +13,8 @@ pub(crate) struct Detail {
     pub status: String,
     rows: RefCell<Option<Rows>>,
     reader: bool,
+    pub(crate) links: Vec<usize>,
+    cursor: Cell<Option<usize>>,
     find: Option<String>,
 }
 
@@ -29,7 +31,7 @@ impl Detail {
             history.push(std::sync::Arc::clone(&source));
             history.len() - 1
         });
-        Self { markdown: false, heading:"Response source / tool result · Ctrl+X copy · Esc close".into(), source, history, selected, offset: Cell::new(0), max_offset: Cell::new(0), status: String::new(), rows: RefCell::new(None), reader: false, find: None }
+        Self { markdown: false, heading:"Response source / tool result · Ctrl+X copy · Esc close".into(), source, history, selected, offset: Cell::new(0), max_offset: Cell::new(0), status: String::new(), rows: RefCell::new(None), reader: false, links: Vec::new(), cursor: Cell::new(None), find: None }
     }
 
     pub(crate) fn reader(heading: String, source: &str) -> Self {
@@ -46,8 +48,15 @@ impl Detail {
         *self.rows.get_mut() = None;
     }
 
-    pub fn view(&self, width: usize, height: usize) -> crate::selector::OverlayView {
-        let capacity = height.saturating_sub(4);
+    pub(crate) fn highlight(&self, line: usize) -> bool {
+        self.links.contains(&line) && self.cursor.replace(Some(line)) != Some(line)
+    }
+
+    pub(crate) fn finding(&self) -> bool { self.find.is_some() }
+
+    pub fn view(&self, width: usize, height: usize, setup: bool) -> crate::selector::OverlayView {
+        let border = setup && height >= 10;
+        let capacity = height.saturating_sub(4 + usize::from(border));
         let mut cached = self.rows.borrow_mut();
         if cached.as_ref().is_none_or(|previous| previous.width != width) {
             let mut starts = Vec::new();
@@ -76,15 +85,34 @@ impl Detail {
         self.max_offset.set(max_offset);
         let start = self.offset.get().min(max_offset);
         if self.reader { self.offset.set(start); }
-        let mut lines = vec![self.heading.clone(),
+        let mut lines = Vec::new();
+        if border { lines.push(crate::glyphs::pick("─", "─", "-").repeat(width)); }
+        lines.push(self.heading.clone());
+        lines.push(
             if let Some(find) = &self.find { format!("Find: {find}") }
+            else if !self.links.is_empty() { "↑↓ select · Enter go to tab · Esc back · Ctrl+Shift+F find · Ctrl+X copy".into() }
+            else if setup { String::new() }
             else if self.reader { "Esc back · Ctrl+Shift+F find · Ctrl+X copy".into() }
             else if self.markdown { "↑/↓ scroll · PgUp/PgDn page".into() }
-            else {format!("Item {}/{} · Left/Right previous/next", self.selected + 1, self.history.len())}];
+            else {format!("Item {}/{} · Left/Right previous/next", self.selected + 1, self.history.len())});
+        let mut items = Vec::new();
+        let first = lines.len();
         lines.extend(rows.iter().skip(start).take(capacity).cloned());
+        if !self.links.is_empty() && !self.finding() {
+            let starts = &cached.as_ref().unwrap().starts;
+            for at in first..lines.len() {
+                let line = starts.partition_point(|n| *n <= start + at - first).saturating_sub(1);
+                if self.links.binary_search(&line).is_ok() { items.push((at, line)); }
+            }
+            let current = items.iter().find(|(_, line)| Some(*line) == self.cursor.get()).or_else(|| items.first());
+            self.cursor.set(current.map(|(_, line)| *line));
+            if let Some((at, _)) = current {
+                lines[*at] = crate::paint::truncate_cells(&format!("› {}", lines[*at].trim_start()), width);
+            }
+        }
         lines.push(format!("{}–{} / {} {}", start + 1, (start + capacity).min(rows.len()), rows.len(), self.status));
         lines.truncate(height);
-        crate::selector::OverlayView { lines, ..Default::default() }
+        crate::selector::OverlayView { lines, items, border_rows: if border { vec![0] } else { vec![] }, ..Default::default() }
     }
 
     pub fn handle(&mut self, key: KeyEvent) -> crate::selector::OverlayAction {
@@ -123,6 +151,23 @@ impl Detail {
             return OverlayAction::Redraw;
         }
         let offset = self.offset.get().min(self.max_offset.get());
+        if let Some(line) = self.cursor.get() {
+            if key.code == KeyCode::Enter {
+                return OverlayAction::Confirm { value: line.to_string(), persist: false };
+            }
+            let next = match key.code {
+                KeyCode::Up => self.links.iter().rev().find(|n| **n < line),
+                KeyCode::Down => self.links.iter().find(|n| **n > line),
+                _ => None,
+            };
+            if let (Some(&next), Some(rows)) = (next, self.rows.borrow().as_ref()) {
+                let top = rows.starts[next];
+                let page = rows.lines.len().saturating_sub(self.max_offset.get());
+                self.offset.set(offset.min(top).max((top + 1).saturating_sub(page)));
+                self.cursor.set(Some(next));
+                return OverlayAction::Redraw;
+            }
+        }
         match key.code {
             KeyCode::Esc => return OverlayAction::Cancel,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return OverlayAction::Cancel,

@@ -294,12 +294,15 @@ impl Overlay {
         }
         if chrome[BLANKS] > 1 { view.lines.push(String::new()); }
         if self.new_runtime_setup() {
-            view.lines.resize(height.saturating_sub(chrome[FOOTER] + chrome[BORDERS] / 2), String::new());
+            let mut tools = vec![(KeyCode::Up, "↑"), (KeyCode::Down, "↓")];
+            if more { tools.extend([(KeyCode::PageUp, "PgUp"), (KeyCode::PageDown, "PgDn")]); }
+            tools.push((KeyCode::Char('r'), "r refresh"));
+            let action = if self.items.is_empty() { "" } else if row.is_none() { "open" } else { "select" };
+            view.setup_bar(width, height, action, "back", &tools);
+            return view;
         }
         if chrome[FOOTER] > 0 {
             view.lines.push(truncate_cells(match (row.is_some(), more) {
-                (true, _) if self.new_runtime_setup() && width < 48 => "Enter select · r refresh · Esc back",
-                (true, false) if self.new_runtime_setup() => "↑↓ move · Enter select · r refresh · Esc back",
                 (true, true) => "Enter select · PgUp/PgDn more · r read again · Esc back",
                 (true, false) => "Enter select · r read again · Esc back",
                 (false, _) => "F1 details · Enter open · r refresh · Esc back",
@@ -342,7 +345,11 @@ impl Overlay {
             }
         }
         for note in &review.notes { text.extend(crate::paint::wrap_words(note, width)); }
-        if let Some(source) = &review.source_url { text.extend(wrap_paths(source, width)); }
+        if let Some(source) = &review.source_url {
+            if !self.new_runtime_setup() || !review.rows.iter().any(|(_, value)| value == source) {
+                text.extend(wrap_paths(source, width));
+            }
+        }
         let actions = self.items.len().min(height.saturating_sub(title_rows + 1));
         let room = height.saturating_sub(title_rows + 1 + actions + notice.len());
         let more = text.len() > room;
@@ -357,10 +364,20 @@ impl Overlay {
             view.lines.resize(height.saturating_sub(actions + 1) + usize::from(bordered), String::new());
         }
         self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, actions);
-        let hint = if self.new_runtime_setup() && self.selected_value() == "back" {
-            if more { "↑↓ move · PgUp/PgDn more · Esc back" }
-            else if actions > 1 { "↑↓ move · Enter select · Esc back" } else { "Esc back" }
-        } else if more { "Enter select · PgUp/PgDn more · Esc back" } else { "Enter select · Esc back" };
+        if self.new_runtime_setup() {
+            let action = match self.selected_value().as_str() {
+                "back" => "back",
+                "install" => "install",
+                "check" => "retry",
+                _ => "",
+            };
+            let mut tools = Vec::new();
+            if actions > 1 { tools.extend([(KeyCode::Up, "↑"), (KeyCode::Down, "↓")]); }
+            if more { tools.extend([(KeyCode::PageUp, "PgUp"), (KeyCode::PageDown, "PgDn")]); }
+            view.setup_bar(width, height + 2 * usize::from(bordered), action, "back", &tools);
+            return view;
+        }
+        let hint = if more { "Enter select · PgUp/PgDn more · Esc back" } else { "Enter select · Esc back" };
         view.lines.push(truncate_cells(hint, width));
         if bordered { push_border(&mut view.lines, &mut view.border_rows, width); }
         view

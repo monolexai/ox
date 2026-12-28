@@ -385,8 +385,17 @@ pub(crate) fn paint_label(
 
 impl Overlay {
     pub(crate) fn painted_view(&self, width: usize, height: usize) -> OverlayView {
-        let setup = self.session_setup() || self.new_runtime_setup();
+        let setup = self.new_flow();
         let height = if setup { height - height.saturating_sub(8) / 3 } else { height };
+        let mut view = self.paint_content(width, height);
+        if setup {
+            self.setup_rows(&mut view, width);
+            view.paint_setup_bar();
+        }
+        view
+    }
+
+    fn paint_content(&self, width: usize, height: usize) -> OverlayView {
         if self.detail.is_none() {
             if let Some(browser) = &self.browser {
                 return browser.render(self, width, height, palette::colour_allowed());
@@ -407,10 +416,11 @@ impl Overlay {
         let theme = crate::theme::current();
         if self.detail.is_some() {
             let last = view.lines.len().saturating_sub(1);
+            let title = view.border_rows.len();
             for (row, line) in view.lines.iter_mut().enumerate() {
-                if row == 0 {
+                if row == title {
                     *line = palette::styled_on(line, Style::Accent, None, true);
-                } else if row == 1 || row == last {
+                } else if row == title + 1 || row == last {
                     *line = hint(line);
                 } else if let Some(kv) = paint_kv_line(line, &theme) {
                     *line = kv;

@@ -59,7 +59,7 @@ impl Sections {
         for row in rows {
             let caption = matches!(row, Row::LiveSection { .. });
             let apart = match row {
-                Row::Hosts { .. } | Row::Bracket { .. } | Row::References { .. } | Row::Reference { .. } => true,
+                Row::Hosts { .. } | Row::Apps { .. } | Row::Bracket { .. } | Row::References { .. } | Row::Reference { .. } => true,
                 Row::Memo { group, .. } => group.is_empty(),
                 _ => false,
             };

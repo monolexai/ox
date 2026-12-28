@@ -719,8 +719,19 @@ impl Overlay {
             }
         }
     }
+    pub(super) fn setup_field(&mut self, index: usize) {
+        if let Some(Edit::Public(edit)) = self.runtime_setup.as_mut().and_then(|state| state.edit.as_mut()) {
+            if edit.list_open {
+                if let Some(list) = edit.lists.get_mut(&edit.index) { list.select(index); }
+            } else if index < edit.fields.len() {
+                edit.index = index;
+            }
+        }
+    }
+
     fn handle_runtime_setup_edit(&mut self, key: KeyEvent) -> OverlayAction {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let setup = self.new_runtime_setup();
         let Some(state) = self.runtime_setup.as_mut() else {
             return OverlayAction::Redraw;
         };
@@ -866,6 +877,8 @@ impl Overlay {
             Some(Edit::Public(edit)) if !edit.submitted => {
                 let count = edit.fields.len();
                 match key.code {
+                    KeyCode::Tab | KeyCode::Down if setup => edit.index = (edit.index + 1).min(count.saturating_sub(1)),
+                    KeyCode::BackTab | KeyCode::Up if setup => edit.index = edit.index.saturating_sub(1),
                     KeyCode::Tab | KeyCode::Down => edit.index = (edit.index + 1) % count,
                     KeyCode::BackTab | KeyCode::Up => edit.index = (edit.index + count - 1) % count,
                     KeyCode::F(2)
@@ -968,6 +981,13 @@ impl Overlay {
                         push(context);
                     }
                     push(&format!("Input  {}", edit.value.masked()));
+                    if self.new_runtime_setup() {
+                        if edit.compound && view.lines.len() + 1 < height {
+                            view.lines.push(truncate_cells("Leave blank to keep the existing key.", width));
+                        }
+                        view.setup_bar(width, height, "save", "erase", &[(KeyCode::Char('u'), "Ctrl+U clear")]);
+                        return view;
+                    }
                     if height > 1 {
                         push(if edit.compound {
                             "Enter save · blank keeps key · Esc erase"
@@ -987,9 +1007,7 @@ impl Overlay {
                     }
                     if edit.list_open {
                         if let Some(list) = edit.lists.get(&edit.index) {
-                            for row in list.view_rows(width, height.saturating_sub(context_count)) {
-                                push(&row);
-                            }
+                            list.render_into(&mut view, width, height, self.new_runtime_setup());
                         }
                         return view;
                     }
@@ -1048,6 +1066,29 @@ impl Overlay {
                             (_, PublicIntent::Unset) => "Unset".into(),
                         };
                         push(&format!("{label}{shown}"));
+                    }
+                    if self.new_runtime_setup() {
+                        for (y, index) in (context_count..).zip(start..end) { view.field_target(y, width, index); }
+                        if edit.submitted {
+                            view.setup_bar(width, height, "", "keep draft", &[(KeyCode::F(5), "F5 status")]);
+                            return view;
+                        }
+                        let mut tools = vec![(KeyCode::Up, "↑"), (KeyCode::Down, "↓")];
+                        if let Some(field) = edit.fields.get(edit.index) {
+                            match field.value {
+                                RuntimeSetupValue::List(_) => tools.push((KeyCode::F(3), "F3 list")),
+                                RuntimeSetupValue::Boolean(_) | RuntimeSetupValue::Choice(_) =>
+                                    tools.extend([(KeyCode::Left, "←"), (KeyCode::Right, "→")]),
+                                _ => tools.push((KeyCode::Char('u'), "Ctrl+U clear")),
+                            }
+                            if let RuntimeSetupFieldMode::Patch { allow_unset, .. } = field.mode {
+                                tools.push((KeyCode::F(2), "F2 keep/set"));
+                                if allow_unset { tools.push((KeyCode::Char('d'), "Ctrl+D unset")); }
+                            }
+                        }
+                        let enter = if edit.private.is_some() { "next" } else { "save" };
+                        view.setup_bar(width, height, enter, "keep draft", &tools);
+                        return view;
                     }
                     if height > 1 {
                         push(if edit.submitted {
@@ -1114,6 +1155,11 @@ impl Overlay {
         }
         let available = height.saturating_sub(view.lines.len() + usize::from(height > 1));
         self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, available);
+        if self.new_runtime_setup() {
+            let enter = if self.items.is_empty() { "" } else { "open" };
+            view.setup_bar(width, height, enter, "back", &[(KeyCode::Up, "↑"), (KeyCode::Down, "↓"), (KeyCode::Char('r'), "r refresh")]);
+            return view;
+        }
         if height > 1 {
             view.lines.push(truncate_cells(
                 "Enter open · F1 details · r refresh · Esc leave running",

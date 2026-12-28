@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 pub struct TerminalApp {
     pub id: String,
     pub label: String,
+    pub manages_ai: bool,
     pub state: TerminalAppState,
     pub detail: String,
     pub session: Option<SessionId>,
@@ -16,14 +17,6 @@ pub struct TerminalApp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalAppState { Checking, Ready, Opening, Running, Closing, Unavailable }
-impl TerminalAppState {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Checking => "checking", Self::Ready => "ready", Self::Opening => "opening",
-            Self::Running => "running", Self::Closing => "closing", Self::Unavailable => "unavailable",
-        }
-    }
-}
 impl TerminalApp {
     pub fn validate(&self) -> Result<(), String> {
         let line = |text: &str| !text.chars().any(|c|
@@ -368,8 +361,24 @@ pub struct PastQuestion {
 }
 
 pub enum ShowAnswer {
-    Link(String),
+    Link(String, Option<String>),
+    Updated,
     Ended,
+}
+
+pub enum MessageAction {
+    Invite { text: Option<String>, emails: Vec<String>, approval: bool, password: bool, minutes: u32 },
+    Decide { id: String, viewer: String, allow: bool },
+    InvitationLink(String),
+    Link(String),
+    End(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownMessage {
+    pub id: String,
+    pub since_ms: i64,
+    pub shown: crate::sidebar::Shown,
 }
 
 fn shown(value: &str) -> bool {
@@ -955,6 +964,12 @@ pub trait TerminalSource: Send {
     }
 
     fn poll_shown(&mut self) -> Option<Result<ShowAnswer, String>> { None }
+
+    fn shown_messages(&self, _session: &SessionId) -> Vec<ShownMessage> { Vec::new() }
+
+    fn begin_message(&mut self, _session: &SessionId, _action: MessageAction) -> Result<(), String> {
+        Err("Copy the text from the preview on this workspace.".into())
+    }
 
     fn looking(&mut self, _session: Option<&SessionId>) {}
 
