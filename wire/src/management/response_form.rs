@@ -52,6 +52,8 @@ pub struct NoteInput {
     pub max_chars: usize,
     #[serde(default)]
     pub secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

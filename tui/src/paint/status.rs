@@ -67,8 +67,8 @@ impl Transcript {
 
     pub(crate) fn question(&self) -> Option<crate::program_status::Question> {
         use crate::program_status::Question;
-        if let Some(id) = self.permissions.first() {
-            return Some(Question { kind: "permission", words: self.permission_words.get(id).cloned().unwrap_or_default() });
+        if let Some(asked) = self.permissions.first() {
+            return Some(Question { kind: "permission", words: asked.preview.clone() });
         }
         let Some(id) = self.asking_tool() else {
             return self.model_question.is_some().then(|| Question { kind: "question", words: String::new() });

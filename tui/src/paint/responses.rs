@@ -279,6 +279,7 @@ impl Transcript {
                 }
                 if let Some(data) = data {
                     if data["operatorWaiting"] == true {
+                        self.model_question = self.model_question.take().filter(|shown| !shown.gone(&data["asked"]));
                         self.model_question.get_or_insert(crate::management::form::ModelQuestion::Pending);
                     } else {
                         self.model_question = None;

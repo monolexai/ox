@@ -671,7 +671,7 @@ pub fn handle_input(
     }
     let (verb, named) = text.split_once(' ').unwrap_or((text, ""));
     if matches!(verb, "/approve" | "/deny") {
-        let waiting = transcript.permissions.clone();
+        let waiting: Vec<String> = transcript.permissions.iter().map(|asked| asked.request_id.clone()).collect();
         let request_id = match (named.trim(), waiting.as_slice()) {
             ("", []) => {
                 transcript.show_status("Nothing waits for your permission");

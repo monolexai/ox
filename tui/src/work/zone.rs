@@ -829,7 +829,8 @@ impl View {
         let draft_cap = draft::max_rows(budget);
         let gauge = input.context_gauge.as_ref()
             .and_then(|gauge| gauge.usage.render(width).map(|line| (line, &gauge.footer)));
-        let question = input.question.map(|q| q.rows(width, budget.saturating_sub(footer_count + top_chrome + bottom_chrome + gap + draft_cap))).unwrap_or_default();
+        let question = input.question.map(|q| q.rows(width, budget.saturating_sub(footer_count + top_chrome + bottom_chrome + gap + draft_cap),
+            !input.draft.trim().is_empty())).unwrap_or_default();
         let mut plan = Plan {
             separator: usize::from(width > 0 && (input.separator.is_some() || gauge.is_some())),
             board: work.board.as_ref().map_or(0, Board::height),

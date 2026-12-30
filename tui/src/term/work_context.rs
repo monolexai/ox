@@ -142,7 +142,7 @@ impl NativeContext {
     }
     pub(in crate::term) fn bound(&self) -> bool { self.binding.is_some() }
     pub(in crate::term) fn model_question(&self) -> Option<&crate::management::form::ModelQuestion> {
-        self.transcript.model_question.as_ref()
+        self.transcript.chat_question.as_ref().or(self.transcript.model_question.as_ref().filter(|_| !self.bound()))
     }
     pub(in crate::term) fn work_view(&self, input: &crate::work::Input<'_>, width: usize, budget: usize) -> crate::work::View {
         self.transcript.work_view(input, width, budget)

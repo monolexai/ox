@@ -178,6 +178,29 @@ pub(crate) fn approval_words(event: &Value) -> String {
     format!("approve {tool}: {what}")
 }
 
+pub(crate) fn permission(event: &Value) -> Option<crate::management::Attention> {
+    use crate::management::{response_form::{FORM_SCHEMA, NO_DEADLINE_MS}, Attention, Question, QuestionKind, ResponseForm, ResponseOption};
+    let id = event["id"].as_str()?.to_owned();
+    let option = |id: &str, label: &str| ResponseOption { id: id.into(), label: label.into(), description: None };
+    let detail = event["sandbox"].as_str().filter(|why| why.starts_with("hook ")).into_iter()
+        .chain(event["input"].as_str().into_iter().flat_map(str::lines)).map(str::to_owned).collect();
+    let response_form = event["what"].as_str().map(|what| ResponseForm {
+        schema: FORM_SCHEMA.into(),
+        request_id: id.clone(),
+        expires_at_ms: NO_DEADLINE_MS,
+        questions: vec![Question {
+            id: "permission".into(),
+            header: None,
+            detail: Some(detail),
+            prompt: format!("Allow {what}?"),
+            required: true,
+            input: QuestionKind::Choices { options: vec![option("allow", "Allow"), option("refuse", "Don't allow")], multiple: false, note: None },
+        }],
+    });
+    Some(Attention { target: Default::default(), request_id: id, connection_id: String::new(), turn_id: None,
+        kind: "permission".into(), preview: approval_words(event), response_form })
+}
+
 pub(crate) fn approval_request_lines(event: &Value, only: bool) -> Option<Vec<Line>> {
     if event["type"] != "execution_approval_requested" {
         return None;

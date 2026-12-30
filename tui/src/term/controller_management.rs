@@ -332,20 +332,34 @@ impl UiLoop {
     }
 
     pub(super) fn model_question_key(&mut self, key: KeyEvent) -> bool {
-        let Some(ModelQuestion::Open(editor)) = self.transcript.model_question.as_mut() else { return false };
+        let permission = self.bound.is_none() && self.transcript.chat_question.is_some();
+        let asked = if permission || self.bound.is_some() { &mut self.transcript.chat_question } else { &mut self.transcript.model_question };
+        let Some(ModelQuestion::Open(editor)) = asked.as_mut() else { return false };
         if key.code != KeyCode::Enter || !key.modifiers.is_empty() {
             return editor.key(key, self.input.as_str());
         }
         if !editor.accepts(self.input.as_str()) { return false; }
+        if editor.just_opened() { return true; }
         match editor.enter(&self.input.submission_text(), management_now_ms()) {
             Err(error) => { editor.notice(error); return true; }
             Ok(None) => {}
+            Ok(Some(_)) if permission => {
+                let decision = format!("{} {}", if editor.chose("allow") { "/approve" } else { "/deny" }, editor.request());
+                self.transcript.chat_question = None;
+                if let Err(error) = crate::commands::handle_input(&mut self.client, &mut self.transcript, &decision, true, None) {
+                    self.transcript.show_error(&error);
+                }
+            }
             Ok(Some(action)) => {
-                let request = serde_json::json!({"op":"management_action","action":action});
-                match self.client.send(ox_protocol::ui::Intent::Agent { request }) {
+                let sent = match self.bound.as_mut() {
+                    Some(bound) => bound.chat.respond(action.clone()).map(|()| action.request_id),
+                    None => self.client.send(ox_protocol::ui::Intent::Agent {
+                        request: serde_json::json!({"op":"management_action","action":action}) }),
+                };
+                match sent {
                     Ok(id) => {
-                        if let Some(ModelQuestion::Open(editor)) = self.transcript.model_question.take() {
-                            self.transcript.model_question = Some(ModelQuestion::Sending(id, editor));
+                        if let Some(ModelQuestion::Open(editor)) = asked.take() {
+                            *asked = Some(ModelQuestion::Sending(id, editor));
                         }
                     }
                     Err(error) => { editor.notice(error); return true; }

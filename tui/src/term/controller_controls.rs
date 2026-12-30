@@ -14,6 +14,8 @@ pub(super) const CHANGE_UNKNOWN: &str = "It is not known whether the change took
 const DISCOVERY_STANDS: Duration = Duration::from_secs(365 * 24 * 3600);
 const LIST_WITHIN: Duration = Duration::from_millis(2500);
 const LIST_AGAIN: Duration = Duration::from_millis(500);
+const LEVEL_WITHIN: Duration = Duration::from_secs(10);
+const LOOK_AFTER_TYPING: Duration = Duration::from_millis(1500);
 const OPEN: &str = "\u{1e}runtime-open:";
 const INVOKE: &str = "\u{1e}runtime-invoke:";
 const TEXT: &str = "\u{1e}runtime-text:";
@@ -41,6 +43,7 @@ pub(super) struct State {
     named: std::collections::VecDeque<(Option<u64>, Wanted)>,
     pending: BTreeMap<u64, Pending>,
     next: Vec<Next>,
+    follow: Option<Follow>,
     modal: Option<String>,
     origin: Option<Draft>,
     last: Option<(String, Receipt)>,
@@ -77,11 +80,27 @@ enum Ask { Panel, Line(String), Setting(Role) }
 
 struct Wanted { ask: Ask, origin: Option<Draft>, until: Option<Instant> }
 
-struct Next { control: Control, invocation: Invocation, chosen: Option<String>, origin: Option<Draft>, after: Option<u64>, open_effort: bool }
+struct Level { value: String, title: String, picked: bool }
+
+struct Follow { model: String, level: Level, default: String, until: Instant }
+
+struct Next { control: Control, invocation: Invocation, chosen: Option<String>, origin: Option<Draft>, after: Option<u64>,
+    level: Option<Level>, model: Option<String> }
 
 struct Pending { id: u64, invocation: Invocation, title: String, chosen: Option<String>, role: Role,
     origin: Option<Draft>, at: Instant, unknown: bool, given_up: bool, declined: bool,
-    selection: crate::sidebar::SessionId, selector: String, open_effort: bool }
+    selection: crate::sidebar::SessionId, selector: String, level: Option<Level>, model: Option<String> }
+impl Pending {
+    fn explained(&self, result: Result<Receipt, ChatCommandFailure>) -> Result<Receipt, ChatCommandFailure> {
+        let Some(model) = self.model.as_ref().filter(|_| !self.declined) else { return result };
+        let said = |reason: &str| format!("{model} is set, its effort is not. {reason}");
+        match result {
+            Ok(mut receipt) if receipt.status != Status::Success => { receipt.text = said(&receipt.text); Ok(receipt) },
+            Err(ChatCommandFailure::Refused(reason)) => Err(ChatCommandFailure::Refused(said(&reason))),
+            other => other,
+        }
+    }
+}
 pub(super) struct ReviewedCancel {
     pub target: canonical::CancelTarget,
     pub options_revision: String,
@@ -104,14 +123,56 @@ impl State {
     fn unsettled(&self) -> Option<&Pending> {
         self.pending.values().rev().find(|pending| !pending.given_up || self.asks())
     }
-    pub(super) fn settling(&self) -> bool { !self.named.is_empty() || !self.next.is_empty() || self.unsettled().is_some() }
+    pub(super) fn settling(&self) -> bool {
+        !self.named.is_empty() || !self.next.is_empty() || self.follow.is_some() || self.unsettled().is_some()
+    }
     pub(super) fn waits_for_prompt(&self) -> Option<u64> {
-        if self.unsettled().is_some() { return None; }
+        if self.follow.is_some() || self.unsettled().is_some() { return None; }
         self.next.first().map(|next| next.after).or_else(|| self.named.front().map(|(after, _)| *after)).flatten()
     }
     fn changing(&self) -> Option<String> {
         let waiting: Vec<_> = self.next.iter().filter_map(|next| next.chosen.as_deref()).collect();
-        if waiting.is_empty() { self.unsettled()?.chosen.clone() } else { Some(waiting.join(" · ")) }
+        if !waiting.is_empty() { return Some(waiting.join(" · ")); }
+        if let Some(follow) = &self.follow { return Some(both(&follow.model, &follow.level.title)); }
+        self.unsettled()?.chosen.clone()
+    }
+    fn listing(&self) -> bool {
+        self.canonical.as_ref().is_some_and(|snapshot| snapshot.parts.catalog.source == "runtime_model_catalog_reading")
+    }
+    fn names_no_list(&self) -> bool {
+        self.canonical.as_ref().is_some_and(|snapshot| snapshot.parts.catalog.source == "runtime_model_catalog_none")
+    }
+    fn names_levels(&self) -> bool {
+        self.canonical.as_ref().is_some_and(|snapshot| snapshot.parts.model_levels.is_some())
+    }
+    fn levels_of(&self, model: &str) -> Option<Vec<canonical::ModelLevel>> {
+        if let Some(known) = self.canonical.as_ref().and_then(|snapshot| snapshot.parts.model_levels.as_ref()) {
+            return Some(known.get(model).cloned().unwrap_or_default());
+        }
+        let control = self.catalog.as_ref()?.role(Role::Reasoning)?;
+        let Input::Choice { options, .. } = &control.input else { return None };
+        if control.disabled.is_some() { return Some(Vec::new()); }
+        Some(options.iter().filter(|option| option.disabled.is_none())
+            .map(|option| canonical::ModelLevel { value: option.value.clone(), title: option.title.clone() }).collect())
+    }
+    fn level_hidden(&self) -> Option<String> {
+        let reason = self.catalog.as_ref()?.role(Role::Reasoning)?.disabled.as_ref()?;
+        Some(format!("{reason} Then open the TTY once: the program takes the new width there."))
+    }
+    fn level_now(&self) -> Option<Level> {
+        let control = self.catalog.as_ref()?.role(Role::Reasoning).filter(|control| control.disabled.is_none())?;
+        let Input::Choice { current: Some(now), .. } = &control.input else { return None };
+        Some(Level { value: now.clone(), title: option_title(control, now), picked: false })
+    }
+    fn keeps(&self, control: &Control) -> Option<Level> {
+        let next_message_only = self.canonical.as_ref().and_then(|snapshot| snapshot.descriptor(&control.id))
+            .is_some_and(|descriptor| descriptor.capability.effects.iter().any(|effect|
+                effect.scope == canonical::Scope::Turn && effect.role == canonical::EffectRole::Primary));
+        if control.role != Role::Model || next_message_only || self.combined().is_some() { return None; }
+        let saves = |id: &str| model_list::sets_default(self.canonical.as_ref(), id).is_some();
+        let reasoning = self.catalog.as_ref()?.role(Role::Reasoning)?;
+        if saves(&reasoning.id) && !saves(&control.id) { return None; }
+        self.level_now()
     }
     fn wait_for(&mut self, next: Next) {
         let model = next.control.role == Role::Model;
@@ -121,10 +182,11 @@ impl State {
         self.next.insert(at, next);
     }
     pub(super) fn leave(&mut self) -> bool {
-        let waited = self.wanted.is_some() || !self.named.is_empty() || !self.next.is_empty();
+        let waited = self.wanted.is_some() || !self.named.is_empty() || !self.next.is_empty() || self.follow.is_some();
         self.wanted = None;
         self.named.clear();
         self.next.clear();
+        self.follow = None;
         self.catalog = None;
         self.canonical = None;
         self.modal = None;
@@ -144,19 +206,6 @@ impl State {
             }
         }
         overdue
-    }
-    pub(super) fn settle_parked(&mut self, id: u64, selector: &str, result: Result<Receipt, ChatCommandFailure>) -> Option<String> {
-        let mut pending = self.pending.remove(&id).filter(|pending| pending.selector == selector)?;
-        let failed = match result {
-            Err(ChatCommandFailure::Unconfirmed(_)) => { pending.unknown = true; self.pending.insert(id, pending); return None; },
-            Ok(receipt) => {
-                let failed = (receipt.status != Status::Success).then(|| receipt.text.clone());
-                self.last = Some((pending.title, receipt));
-                failed
-            },
-            Err(ChatCommandFailure::Refused(reason)) => Some(reason),
-        };
-        failed.filter(|_| !pending.declined && !matches!(pending.role, Role::Command | Role::Fork))
     }
     pub(super) fn declines(&self, request: &str, option: usize) -> bool {
         self.canonical.as_ref().and_then(|snapshot| snapshot.known_request(request)).and_then(|request| request.options.get(option))
@@ -221,9 +270,17 @@ impl State {
         let resolved = std::mem::take(&mut self.resolved);
         let pending = std::mem::take(&mut self.pending);
         let next = std::mem::take(&mut self.next);
+        let follow = self.follow.take();
         let wanted = self.wanted.take();
         let named = std::mem::take(&mut self.named);
-        *self = Self { originals, history, resolved, pending, next, wanted, named, ..Self::default() };
+        *self = Self { originals, history, resolved, pending, next, follow, wanted, named, ..Self::default() };
+    }
+    pub(super) fn named_first(&mut self) {
+        if self.sdk.seen() { return self.reset_observation(); }
+        let (canonical, catalog) = (self.canonical.take(), self.catalog.take());
+        let (modal, origin, settings) = (self.modal.take(), self.origin.take(), self.settings.take());
+        self.reset_observation();
+        *self = Self { canonical, catalog, modal, origin, settings, ..std::mem::take(self) };
     }
     pub(super) fn retire_sdk_observation(&mut self) -> bool {
         if !self.sdk.seen() { return false; }
@@ -241,6 +298,9 @@ impl State {
     pub(super) fn canonical(&self) -> bool { self.canonical.is_some() }
     pub(super) fn typed(&self) -> bool {
         self.canonical.as_ref().is_some_and(|snapshot| snapshot.binding.mode == canonical::BindingMode::PtyOnly)
+    }
+    pub(super) fn typed_by_hand(&mut self) {
+        if self.refresh.is_some() { self.refresh = Some(Instant::now() + LOOK_AFTER_TYPING); }
     }
     pub(super) fn fallback(&mut self) {
         self.automatic_closed = false;
@@ -284,7 +344,8 @@ impl State {
             return Some((self.current(Role::Model)?, self.current(Role::Reasoning)));
         };
         let effort = told.reasoning.value.as_ref().filter(|_| told.reasoning.ready())
-            .map(|effort| effort.label.clone().unwrap_or_else(|| effort.value.clone()));
+            .map(|effort| effort.label.clone().unwrap_or_else(|| self.catalog.as_ref().and_then(|catalog| catalog.role(Role::Reasoning))
+                .map_or_else(|| effort.value.clone(), |control| option_title(control, &effort.value))));
         Some((model.label.clone(), effort))
     }
     fn help(&self, control: &Control) -> String {
@@ -312,11 +373,15 @@ fn open_token(id: &str) -> String { format!("{OPEN}{}", serde_json::to_string(id
 fn invoke_token(invocation: &Invocation) -> String {
     format!("{INVOKE}{}", serde_json::to_string(invocation).expect("invocation encoding"))
 }
-fn chosen(control: &Control, argument: &str) -> Option<String> {
-    let Input::Choice { options, .. } = &control.input else { return None };
-    let title = options.iter().find(|option| option.value == argument).map_or(argument, |option| &option.title);
-    Some(format!("{}: {title}", control.title))
+fn option_title(control: &Control, argument: &str) -> String {
+    let Input::Choice { options, .. } = &control.input else { return argument.to_owned() };
+    options.iter().find(|option| option.value == argument).map_or(argument, |option| &option.title).to_owned()
 }
+fn chosen(control: &Control, argument: &str) -> Option<String> {
+    let Input::Choice { .. } = &control.input else { return None };
+    Some(format!("{}: {}", control.title, option_title(control, argument)))
+}
+fn both(model: &str, effort: &str) -> String { format!("Model: {model} · Effort: {effort}") }
 fn named<'a>(options: &'a [canonical_core::controls::Choice], wanted: &'a str) -> &'a str {
     let mut titled = options.iter().filter(|option| option.title.eq_ignore_ascii_case(wanted));
     options.iter().find(|option| option.value == wanted).or_else(|| titled.next().filter(|_| titled.next().is_none()))
@@ -342,8 +407,70 @@ fn named_control(catalog: &Catalog, line: &str) -> Option<(Control, Invocation)>
     Some((control, invocation))
 }
 impl super::bound_controller::Bound {
+    pub(super) fn settle_parked(&mut self, id: u64, selector: &str, result: Result<Receipt, ChatCommandFailure>) -> Option<String> {
+        let mut pending = self.commands.native.pending.remove(&id).filter(|pending| pending.selector == selector)?;
+        let failed = match pending.explained(result) {
+            Err(ChatCommandFailure::Unconfirmed(_)) => { pending.unknown = true; self.commands.native.pending.insert(id, pending); return None; },
+            Ok(receipt) => {
+                let failed = (receipt.status != Status::Success).then(|| receipt.text.clone());
+                if failed.is_none() { self.level_follows(&mut pending); }
+                self.commands.native.last = Some((pending.title, receipt));
+                failed
+            },
+            Err(ChatCommandFailure::Refused(reason)) => Some(reason),
+        };
+        failed.filter(|_| !pending.declined && !matches!(pending.role, Role::Command | Role::Fork))
+    }
+
+    fn level_follows(&mut self, pending: &mut Pending) -> bool {
+        let state = &mut self.commands.native;
+        for control in state.catalog.iter_mut().flat_map(|catalog| &mut catalog.controls) {
+            let Input::Choice { current, .. } = &mut control.input else { continue };
+            if control.id == pending.invocation.control_id { *current = Some(pending.invocation.argument.clone()); }
+            else if pending.role == Role::Model && control.role == Role::Reasoning { *current = None; }
+        }
+        let Some(level) = pending.level.take().filter(|_| !pending.declined) else { return false };
+        if let Some(model) = state.next.iter_mut().find(|next| next.control.role == Role::Model) {
+            model.level.get_or_insert(level);
+            return false;
+        }
+        if state.next.iter().any(|next| next.control.role == Role::Reasoning) { return false; }
+        let model = state.catalog.as_ref().and_then(|catalog| catalog.control(&pending.invocation.control_id))
+            .map_or_else(|| pending.invocation.argument.clone(), |control| option_title(control, &pending.invocation.argument));
+        let default = model_list::sets_default(state.canonical.as_ref(), &pending.invocation.control_id)
+            .map(|default| format!(" · {default}")).unwrap_or_default();
+        let now = Instant::now();
+        state.asked = None;
+        state.follow = Some(Follow { model, level, default, until: now + LEVEL_WITHIN });
+        if let Some(id) = self.commands.next.checked_add(1).filter(|id| matches!(self.chat.controls(*id), Ok(true))) {
+            self.commands.next = id;
+            self.commands.native.asked = Some((id, now));
+        }
+        true
+    }
+
+    fn send_level(&mut self) -> Option<Result<String, (String, Option<Draft>)>> {
+        let state = &mut self.commands.native;
+        if state.asked.is_some() && state.follow.as_ref().is_some_and(|follow| Instant::now() < follow.until) { return None; }
+        let Follow { model, level, default, .. } = state.follow.take()?;
+        let said = both(&model, &level.title);
+        let control = state.catalog.as_ref().and_then(|catalog| catalog.role(Role::Reasoning)).cloned();
+        let offered = control.as_ref().is_some_and(|control| control.disabled.is_none() && matches!(&control.input, Input::Choice { options, .. }
+            if options.iter().any(|option| option.value == level.value && option.disabled.is_none())));
+        let Some(control) = control.filter(|_| offered) else {
+            if !level.picked { return Some(Ok(format!("Model: {model} · it does not offer effort {}{default}", level.title))); }
+            let why = state.level_hidden().unwrap_or_else(|| format!("It does not offer effort {}; Shift+Tab shows its efforts", level.title));
+            return Some(Err((format!("{model} is set. {why}"), None)));
+        };
+        if matches!(&control.input, Input::Choice { current: Some(now), .. } if *now == level.value) { return Some(Ok(format!("{said}{default}"))); }
+        let invocation = control.invocation(level.value);
+        Some(self.dispatch_control(Next { control, invocation, chosen: Some(said.clone()), origin: None, after: None, level: None, model: Some(model) })
+            .map(|()| format!("{said}…")))
+    }
+
     fn dispatch_control(&mut self, next: Next) -> Result<(), (String, Option<Draft>)> {
-        let Next { control, invocation, chosen, origin, open_effort, .. } = next;
+        let Next { control, invocation, chosen, origin, level, model, .. } = next;
+        let level = level.or_else(|| self.commands.native.keeps(&control));
         let Some(id) = self.commands.next.checked_add(1) else {
             return Err(("Control sequence exhausted; reopen this Chat".into(), origin));
         };
@@ -356,7 +483,7 @@ impl super::bound_controller::Bound {
         let selector = self.link.as_ref().and_then(|link| link.control_selector()).map_or_else(|| selection.selector(), str::to_owned);
         self.commands.next = id;
         self.commands.native.pending.insert(id, Pending { id, invocation, title: control.title, chosen, role: control.role,
-            origin, at: Instant::now(), unknown: false, given_up: false, declined: false, selection, selector, open_effort });
+            origin, at: Instant::now(), unknown: false, given_up: false, declined: false, selection, selector, level, model });
         Ok(())
     }
 
@@ -367,9 +494,10 @@ impl super::bound_controller::Bound {
             _ => return Vec::new(),
         };
         let state = &mut self.commands.native;
+        let (listing, none) = (state.listing(), state.names_no_list());
         let Some((_, first)) = state.named.front_mut() else { return Vec::new() };
         let since = *state.since.get_or_insert(now);
-        let overdue = now >= *first.until.get_or_insert((since + LIST_WITHIN).max(now + LIST_AGAIN));
+        let overdue = none || !listing && now >= *first.until.get_or_insert((since + LIST_WITHIN).max(now + LIST_AGAIN));
         if linked && state.catalog.is_none() && !overdue && state.supported != Some(false) { return Vec::new(); }
         let mut others = Vec::new();
         for (after, Wanted { ask, origin, .. }) in std::mem::take(&mut state.named) {
@@ -377,7 +505,7 @@ impl super::bound_controller::Bound {
             match state.catalog.as_ref().and_then(|catalog| named_control(catalog, &line)) {
                 Some((control, invocation)) => {
                     let chosen = chosen(&control, &invocation.argument);
-                    state.wait_for(Next { control, invocation, chosen, origin, after, open_effort: false });
+                    state.wait_for(Next { control, invocation, chosen, origin, after, level: None, model: None });
                 },
                 None => others.push((line, origin)),
             }
@@ -387,6 +515,7 @@ impl super::bound_controller::Bound {
 
     pub(super) fn send_next_control(&mut self) -> Option<Result<String, (String, Option<Draft>)>> {
         if !self.link.as_ref().is_some_and(|link| link.has_controls()) { return None; }
+        if self.commands.native.follow.is_some() { return self.send_level(); }
         let state = &self.commands.native;
         let next = state.next.first()?;
         if state.unsettled().is_some() || next.after.is_some() && (self.submitted.is_some() || self.prompts_before_change() > 0) {
@@ -394,7 +523,7 @@ impl super::bound_controller::Bound {
         }
         let next = self.commands.native.next.remove(0);
         let said = next.chosen.clone().unwrap_or_else(|| next.control.title.clone());
-        Some(self.dispatch_control(next).map(|()| said))
+        Some(self.dispatch_control(next).map(|()| format!("{said}…")))
     }
 }
 fn info_overlay(title: &str, text: &str) -> Overlay {
@@ -631,8 +760,8 @@ impl UiLoop {
             && bound.link.as_ref().and_then(|link| link.control_selector()) == Some(selector)) else { return; };
         let typed_here = bound.typed_here(snapshot.parts.input.value.as_ref().and_then(|input| input.observation.native_kind));
         let state = &mut bound.commands.native;
-        let moved = state.canonical.as_ref().is_some_and(|old|
-            old.binding.provider != snapshot.binding.provider || old.binding.native_session_id != snapshot.binding.native_session_id);
+        let moved = state.canonical.as_ref().is_some_and(|old| old.binding.provider != snapshot.binding.provider
+            || old.binding.native_session_id.is_some() && old.binding.native_session_id != snapshot.binding.native_session_id);
         if moved {
             let owned_overlay = state.modal.is_some();
             state.modal = None;
@@ -781,8 +910,9 @@ impl UiLoop {
         let Some(bound) = self.bound.as_mut() else { return false };
         let state = &mut bound.commands.native;
         let since = *state.since.get_or_insert(now);
-        let overdue = state.wanted.as_mut().is_some_and(|wanted|
-            now >= *wanted.until.get_or_insert((since + LIST_WITHIN).max(now + LIST_AGAIN)));
+        let (listing, none) = (state.listing(), state.names_no_list());
+        let overdue = state.wanted.as_mut().is_some_and(|wanted| none
+            || !listing && now >= *wanted.until.get_or_insert((since + LIST_WITHIN).max(now + LIST_AGAIN)));
         let listed = state.catalog.is_some();
         if overdue && !listed { self.without_list(); }
         else if listed && state.wanted.is_some() {
@@ -834,7 +964,7 @@ impl UiLoop {
         let others = self.bound.as_mut().map(|bound| bound.send_named_controls(now)).unwrap_or_default();
         for (line, origin) in others { self.provider_command(&line, origin); }
         match self.bound.as_mut().and_then(super::bound_controller::Bound::send_next_control) {
-            Some(Ok(said)) => { self.transcript.show_status(&format!("{said}…")); self.dirty = true; },
+            Some(Ok(said)) => { self.transcript.show_status(&said); self.dirty = true; },
             Some(Err((reason, origin))) => {
                 if let Some(draft) = origin { draft.give_back(&mut self.input); }
                 show_control_error(&mut self.transcript, &reason);
@@ -888,14 +1018,16 @@ impl UiLoop {
         let Some(bound) = self.bound.as_mut() else { return };
         let Some(wanted) = bound.commands.native.wanted.take() else { return };
         if self.overlay.as_ref().is_some_and(|overlay| !overlay.in_scope(MODEL_LIST)) || self.native.is_some() { return; }
-        self.overlay = None;
+        let searched = self.overlay.take().and_then(|overlay| Some(overlay.browser_state()?.query.clone())).unwrap_or_default();
         let line = match wanted.ask {
             Ask::Line(line) => Some(line),
             Ask::Setting(Role::Model) => bound.chat.model_picker().filter(|_| self.terminals.can_observe_native(&bound.session)),
             _ => None,
         };
-        if let Some(line) = line { self.provider_command(&line, wanted.origin); }
-        else {
+        if let Some(line) = line {
+            self.provider_command(&line, wanted.origin);
+            if let Some(bound) = self.bound.as_mut().filter(|bound| bound.commands.opens_picker()) { bound.commands.ahead = searched.into_bytes(); }
+        } else {
             let reason = bound.commands.native.unavailable.clone().unwrap_or_else(|| "This runtime does not currently offer native controls".into());
             if let Some(draft) = wanted.origin { draft.give_back(&mut self.input); }
             show_discovery_error(&mut self.transcript, &reason);
@@ -1138,6 +1270,12 @@ impl UiLoop {
     pub(super) fn native_control_token(&mut self, token: &str) -> bool {
         if self.delivery_failure_action(token)||self.question_token(token){return true;}
         if self.tuple_model_token(token) { return true; }
+        if let Some((invocation, value, title)) = token.strip_prefix(model_list::PAIR)
+            .and_then(|payload| serde_json::from_str::<(Invocation, String, String)>(payload).ok()) {
+            let origin = self.bound.as_ref().and_then(|bound| bound.commands.native.origin.clone());
+            self.send_with_level(invocation, origin, Some(Level { value, title, picked: true }));
+            return true;
+        }
         if let Some(payload)=token.strip_prefix(SETTINGS_APPLY){
             let result=serde_json::from_str::<native_settings::Action>(payload).map_err(|_|"Invalid settings application".to_owned()).and_then(|action|{
                 let state=&self.bound.as_ref().ok_or("Native session unavailable")?.commands.native;
@@ -1309,10 +1447,10 @@ impl UiLoop {
     }
 
     fn send_native_control(&mut self, invocation: Invocation, origin: Option<Draft>) {
-        self.send_control_then(invocation, origin, false);
+        self.send_with_level(invocation, origin, None);
     }
 
-    fn send_control_then(&mut self, invocation: Invocation, origin: Option<Draft>, open_effort: bool) {
+    fn send_with_level(&mut self, invocation: Invocation, origin: Option<Draft>, level: Option<Level>) {
         let Some(bound) = self.bound.as_mut().filter(|bound| !bound.stored
             && bound.link.as_ref().is_some_and(|link| link.has_controls())) else {
             show_control_error(&mut self.transcript,"Reconnect this exact session before changing native controls"); self.dirty = true; return;
@@ -1338,14 +1476,17 @@ impl UiLoop {
         }};
         state.modal = None; self.palette = None; self.dirty = true;
         let origin = origin.map(|draft| draft.sent(&mut self.input, &mut self.history));
-        let said = chosen(&control, &invocation.argument);
+        let said = match &level {
+            Some(level) => Some(both(&option_title(&control, &invocation.argument), &level.title)),
+            None => chosen(&control, &invocation.argument),
+        };
         let after = after.filter(|_| matches!(control.role, Role::Model | Role::Reasoning));
         let waits = state.settling() || after.is_some();
         if waits {
             let before = if after.is_some() { "message" } else { "change" };
             self.transcript.show_status(&format!("{} · after the {before} before it", said.as_deref().unwrap_or(&control.title)));
         }
-        let next = Next { control, invocation, chosen: said.clone(), origin, after, open_effort };
+        let next = Next { control, invocation, chosen: said.clone(), origin, after, level, model: None };
         if waits { return state.wait_for(next); }
         match bound.dispatch_control(next) {
             Ok(()) => self.transcript.show_status(&said.map_or_else(|| "Applying native control…".into(), |chosen| format!("{chosen}…"))),
@@ -1380,9 +1521,10 @@ impl UiLoop {
             }
             return;
         }
-        let open_effort = pending.open_effort && !pending.declined
-            && matches!(&result, Ok(receipt) if receipt.status == Status::Success)
-            && association.is_none_or(|proof| state.sdk.current() == Some(proof));
+        let result = pending.explained(result);
+        let follows = matches!(&result, Ok(receipt) if receipt.status == Status::Success)
+            && association.is_none_or(|proof| state.sdk.current() == Some(proof)) && bound.level_follows(&mut pending);
+        let state = &mut bound.commands.native;
         let failed = match &result {
             Ok(receipt) if receipt.status != Status::Success => Some(receipt.text.clone()),
             Err(ChatCommandFailure::Refused(reason)) => Some(reason.clone()),
@@ -1396,7 +1538,8 @@ impl UiLoop {
         }
         match result {
             Ok(receipt) => {
-                if receipt.status == Status::Success {
+                if receipt.status != Status::Success { show_control_error(&mut self.transcript,&receipt.text); }
+                else if !follows {
                     let original = association.is_some_and(|proof| state.sdk.current() != Some(proof));
                     let default = model_list::sets_default(state.canonical.as_ref(), &pending.invocation.control_id);
                     self.transcript.show_status(&if original { format!("Original control result: {}", receipt.text) }
@@ -1404,7 +1547,7 @@ impl UiLoop {
                             Some(chosen) => default.map_or_else(|| chosen.clone(), |default| format!("{chosen} · {default}")),
                             None => if receipt.text.is_empty() { pending.title.clone() } else { receipt.text.clone() },
                         } });
-                } else { show_control_error(&mut self.transcript,&receipt.text); }
+                }
                 if matches!(pending.role, Role::Command | Role::Fork) {
                     let title = if receipt.status == Status::Success { pending.title.clone() } else { format!("{} · {:?}", pending.title, receipt.status) };
                     let text = receipt.related_selector.as_ref().map(|related| format!("{}\n\nRelated native session: {related}", receipt.text)).unwrap_or_else(|| receipt.text.clone());
@@ -1426,14 +1569,11 @@ impl UiLoop {
                 show_control_error(&mut self.transcript,&reason); state.refresh = None;
             },
             Err(ChatCommandFailure::Unconfirmed(reason)) => {
-                self.transcript.show_status(&reason);
+                if pending.chosen.is_none() { self.transcript.show_status(&reason); }
                 pending.unknown = true; state.pending.insert(id, pending);
             },
         }
         if let Some(reason) = failed { self.return_queued(&reason); }
-        if open_effort && self.overlay.is_none() && self.native.is_none() {
-            self.want(Ask::Setting(Role::Reasoning), None);
-        }
         self.dirty = true;
     }
 

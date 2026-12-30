@@ -253,6 +253,7 @@ pub(super) struct FooterChrome {
     pub button: Option<ViewButton>,
     pub tty: bool,
     pub show_question: bool,
+    pub chat: bool,
     pub tty_unread: Option<String>,
     pub leader: String,
     pub placeholder: Option<String>,
@@ -936,7 +937,8 @@ pub(super) fn work_rectangle(
             draft,
             cursor,
             placeholder: placeholder.as_deref(),
-            question: transcript.model_question.as_ref().filter(|_| chrome.show_question && overlay.is_none() && palette.is_none()),
+            question: transcript.chat_question.as_ref().or(transcript.model_question.as_ref().filter(|_| !chrome.chat))
+                .filter(|_| chrome.show_question && overlay.is_none() && palette.is_none()),
             palette: if overlay.is_some() { None } else { palette.map(|item| item.lines(width, max_visible)) },
             footer,
             context_gauge: gauge,

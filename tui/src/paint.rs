@@ -1,3 +1,4 @@
+mod asked;
 mod cards;
 mod footer;
 mod status;
@@ -183,6 +184,7 @@ pub struct Transcript {
     pub(crate) navigation_warning: Option<String>,
     pub(crate) rewinds: Vec<String>,
     pub(crate) model_question: Option<crate::management::form::ModelQuestion>,
+    pub(crate) chat_question: Option<crate::management::form::ModelQuestion>,
     pub skill_catalog: crate::resource_catalog::State,
     pub template_catalog: crate::resource_catalog::State,
     pub native_trust: Option<crate::resource_catalog::native_trust::Observation>,
@@ -312,8 +314,7 @@ pub struct Transcript {
     first_retry_error: Option<String>,
     pending_turn_usage: Option<(u64, u64)>,
     pub(crate) last_error: Option<String>,
-    pub(crate) permissions: Vec<String>,
-    permission_words: HashMap<String, String>,
+    pub(crate) permissions: Vec<crate::management::Attention>,
     error_serial: u64,
     bash_cmd: String,
     bash_excluded: bool,
@@ -353,7 +354,6 @@ impl Transcript {
         self.pending_turn_usage = None;
         self.last_error = None;
         self.permissions.clear();
-        self.permission_words.clear();
         self.pending_plan = None;
         self.response_sources.clear();
         self.response_originals.clear();

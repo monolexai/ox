@@ -1,6 +1,6 @@
 {
   "name": "ox",
-  "version": "0.1.110",
+  "version": "0.1.111",
   "description": "OX terminal coding agent interface",
   "ai_use": "Run ox in a terminal or ox --once <prompt> for one-shot runs; into a pipe it prints only the answer. Uses companion ox-runtime on PATH.",
   "repo": "monolexai/ox",

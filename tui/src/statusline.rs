@@ -107,6 +107,19 @@ impl Snapshot {
             || self.fast.is_some() || self.state.is_some() || self.estimate.is_some()
     }
 
+    fn model_texts(&self) -> Option<(String, Option<String>)> {
+        let model = named(self.model.as_deref())?;
+        let effort = named(self.effort.as_deref()).map(|effort| format!(" {effort}")).unwrap_or_default();
+        let label = format!("{model}{effort}");
+        let short = (cells(&label) > 28).then(|| format!("{}{effort}", shorten(&model, 28usize.saturating_sub(cells(&effort)))));
+        Some((label, short))
+    }
+
+    pub(crate) fn tells_model(&self, width: usize, mode: Mode) -> bool {
+        let shown = self.render(width, mode);
+        self.model_texts().is_some_and(|(label, short)| shown.contains(&label) || short.is_some_and(|short| shown.contains(&short)))
+    }
+
     fn segments(&self, mode: Mode) -> Vec<Segment> {
         if mode == Mode::Off { return vec![]; }
         let mut out = Vec::new();
@@ -140,11 +153,7 @@ impl Snapshot {
             add(format!("{} window", tokens(window)), None, Tone::Quiet, 35);
         }
         add(clean(&crate::sidebar::RuntimeKey::of(&self.session).provider), None, Tone::Quiet, 92);
-        if let Some(model) = named(self.model.as_deref()).filter(|_| self.told || !unavailable) {
-            let label = match named(self.effort.as_deref()) {
-                Some(effort) => format!("{model} {effort}"), None => model,
-            };
-            let short = (cells(&label) > 28).then(|| shorten(&label, 28));
+        if let Some((label, short)) = self.model_texts().filter(|_| self.told || !unavailable) {
             add(label, short, Tone::Model, 90);
         }
         if !unavailable {

@@ -99,6 +99,7 @@ pub(super) fn tool_header(name: &str, args: &Value) -> String {
             format!("grep {pattern}")
         }
         "find" => format!("find {}", tool_path(args)),
+        super::asked::ASKS => super::asked::words(args).unwrap_or_else(|| name.into()),
         other => match salient_argument(args) {
             Some(argument) => format!("{other} {argument}"),
             None => other.to_string(),

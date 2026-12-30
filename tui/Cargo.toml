@@ -29,7 +29,7 @@ monolex-model-core = { git = "https://github.com/monolexai/monolex-model.git", r
 
 lib-ui-package = { git = "https://github.com/monolexai/presentation-contracts.git", rev = "9d8f506277f78a078c2418fd5ad30df124aeb717" }
 sha2 = "0.10"
-canonical-core = { git = "https://github.com/monolexai/canonical-core.git", rev = "d97c03e046e2fc9fd39d6024a0ef9a7570f1b7e0" }
+canonical-core = { git = "https://github.com/monolexai/canonical-core.git", rev = "752aeeb2b281c080459cd01338614e1bed404a35" }
 base64 = "=0.22.1"
 lz4_flex = { version = "0.13.1", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 icu_properties = { version = "2.3.0", default-features = false, features = ["compiled_data"] }

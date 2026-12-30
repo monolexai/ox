@@ -1897,6 +1897,7 @@ impl UiLoop {
             self.refresh_conversation();
             self.poll_surface_later();
             self.poll_question();
+            self.poll_asked();
             self.poll_list_keys()?;
             self.poll_ui_extensions();
             self.poll_pastes();
@@ -2456,7 +2457,8 @@ impl UiLoop {
             }),
             button: self.view_button(),
             tty: self.native.is_some(),
-            show_question: self.native.is_none() && self.bound.is_none() && self.management.is_none(),
+            show_question: self.native.is_none() && self.management.is_none(),
+            chat: self.bound.is_some(),
             tty_unread: self.tty.lasting_words(),
             leader: self.leader.label().to_owned(),
             placeholder: self.bound_placeholder().or_else(|| {
@@ -8023,7 +8025,7 @@ impl UiLoop {
             }
         } else {key};
         if self.note_key(key) {self.dirty=true;return Ok(None);}
-        if self.bound.is_none() && self.palette.is_none() && self.model_question_key(key) {
+        if self.native.is_none() && self.palette.is_none() && self.model_question_key(key) {
             self.dirty = true;
             return Ok(None);
         }

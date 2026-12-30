@@ -828,9 +828,9 @@ impl UiLoop {
                         parked.link = Some(link);
                     },
                     ChatUpdate::Control { id, selector, result } =>
-                        failed = parked.commands.native.settle_parked(id, &selector, result).or(failed),
+                        failed = parked.settle_parked(id, &selector, result).or(failed),
                     ChatUpdate::SdkControl { id, association, result } =>
-                        failed = parked.commands.native.settle_parked(id, &association.logical_selector, result).or(failed),
+                        failed = parked.settle_parked(id, &association.logical_selector, result).or(failed),
                     ChatUpdate::Live(live) => parked.live = live,
                     ChatUpdate::InputSurface { selector, observation }
                         if parked.link.as_ref().and_then(|link| link.selector.as_deref()) == Some(&selector) =>
@@ -949,7 +949,7 @@ impl UiLoop {
         if bound.link.as_ref().is_some_and(|link| link.state == crate::terminal_source::LINK_RECORDED_HISTORY) {
             return Some(format!("Recorded session · {} · TTY selection unverified", bound.session.selector()));
         }
-        if bound.interactions.waiting() { return Some("Needs you · /respond opens the request".into()); }
+        if bound.interactions.waiting() && self.transcript.chat_question.is_none() { return Some("Needs you · /respond opens the request".into()); }
         if bound.stored {
             if !self.resumes_in_a_terminal(&bound.session) {
                 return Some(format!("{} · read-only", self.runtime_label(&bound.session)));
@@ -1575,6 +1575,7 @@ impl UiLoop {
                     self.dirty = true;
                 },
                 ChatUpdate::InteractionReceipt { operation_id, receipt } => {
+                    self.chat_answered(&operation_id, &receipt);
                     if let Some(bound) = self.bound.as_mut() {
                         if let Some(reason) = bound.interactions.not_answered(&operation_id, &receipt) { self.transcript.show_error(&reason); }
                         bound.interactions.receipt(&operation_id, receipt);

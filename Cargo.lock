@@ -321,7 +321,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "canonical-core"
 version = "0.0.0"
-source = "git+https://github.com/monolexai/canonical-core.git?rev=d97c03e046e2fc9fd39d6024a0ef9a7570f1b7e0#d97c03e046e2fc9fd39d6024a0ef9a7570f1b7e0"
+source = "git+https://github.com/monolexai/canonical-core.git?rev=752aeeb2b281c080459cd01338614e1bed404a35#752aeeb2b281c080459cd01338614e1bed404a35"
 dependencies = [
  "chrono",
  "serde",

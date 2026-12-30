@@ -1101,13 +1101,18 @@ impl UiLoop {
         true
     }
     pub(super) fn native_typed(&mut self, bytes: Vec<u8>) -> bool {
+        if let Some(bound) = self.bound.as_mut().filter(|bound| bound.commands.opens_picker()) {
+            bound.commands.ahead.extend(bytes);
+            return true;
+        }
         let typed = !bytes.is_empty();
         if !self.native_input(bytes) {
             return false;
         }
         if typed {
-            if let Some(bound) = self.bound.as_ref().filter(|bound| !bound.answers_a_change()) {
-                self.explicit_tty.insert(bound.session.selector());
+            if let Some(bound) = self.bound.as_mut() {
+                bound.commands.native.typed_by_hand();
+                if !bound.answers_a_change() { self.explicit_tty.insert(bound.session.selector()); }
             }
         }
         if let Some(native) = &self.native {
@@ -2288,6 +2293,10 @@ impl UiLoop {
     pub(super) fn native_key(&mut self, key: KeyEvent) {
         let Some(frame) = &self.native_frame else {
             if self.refuse_unreadable() {
+                return;
+            }
+            if self.bound.as_ref().is_some_and(|bound| bound.commands.opens_picker()) {
+                if let Some(bytes) = crate::native_surface::encode_key(key, lib_tui_render::TerminalMode(0), 0) { self.native_typed(bytes); }
                 return;
             }
             self.hold_event(Event::Key(key));

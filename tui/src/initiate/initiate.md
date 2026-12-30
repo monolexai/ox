@@ -50,7 +50,10 @@ such a conversation over when it is opened, under the same id; its file stays as
 Limits of a conversation, kept wherever it is opened next:
 OX_SANDBOX=read_only|workspace_write (macOS), OX_APPROVAL=ask_writes,
 OX_TOOL_POLICY=read_only|none, OX_CLEAN=1 or ox --clean. off, never, inherit and 0
-lift them. Answer a question for permission with /approve or /deny.
+lift them. A question for permission stands above the input like a question of the
+model: choose with the arrows and Enter, or type /approve or /deny. Every other window
+of the conversation, the Chat of 02, Monolex and app.monolex.ai too, shows both and may
+answer; the first answer counts.
 
 Credentials are managed by ox login [PROVIDER] [--api-key] or /login.
 Codex subscriptions: /login openai-codex, then /model openai-codex/gpt-5.5.

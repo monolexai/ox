@@ -2,6 +2,7 @@ use super::*;
 use crate::selector::browser::{BrowserCategory, BrowserColumn, BrowserFilter, BrowserRow, BrowserView};
 
 const MODEL: &str = "\u{1e}runtime-settings-model:";
+pub(super) const PAIR: &str = "\u{1e}runtime-model-effort:";
 const DEFAULT_TOO: &str = "Also becomes the runtime's default for new sessions";
 pub(in crate::term) const SCOPE: &str = "model-list";
 
@@ -51,15 +52,36 @@ impl UiLoop {
         let Some(invocation) = selected.strip_prefix(INVOKE).and_then(|token| serde_json::from_str::<Invocation>(token).ok()) else { return false };
         let Some(catalog) = state.catalog.as_ref() else { return false };
         let Some(control) = catalog.control(&invocation.control_id).filter(|control| control.role == Role::Model) else { return false };
-        if catalog.role(Role::Reasoning).is_none() { return false; }
-        let origin = state.origin.take();
-        let same = matches!(&control.input, Input::Choice { current: Some(now), .. } if *now == invocation.argument);
-        self.overlay = None;
-        if same {
-            self.open_native_role(Role::Reasoning, origin);
-        } else {
-            self.send_control_then(invocation, origin, true);
+        let Some(levels) = state.levels_of(&invocation.argument) else { return false };
+        let reasoning = catalog.role(Role::Reasoning);
+        if reasoning.is_some() && matches!(&control.input, Input::Choice { current: Some(now), .. } if *now == invocation.argument) {
+            let origin = state.origin.take();
+            self.overlay = None;
+            return self.open_native_role(Role::Reasoning, origin);
         }
+        let model = option_title(control, &invocation.argument);
+        if levels.is_empty() {
+            let said = state.level_hidden().unwrap_or_else(|| format!("{model} has no separate effort"));
+            if let Some(list) = self.overlay.as_mut() { list.model_status(&said); }
+            self.dirty = true;
+            return true;
+        }
+        let current = state.level_now().map(|level| level.value);
+        let default = reasoning.and_then(|reasoning| sets_default(state.canonical.as_ref(), &reasoning.id))
+            .map(|default| format!(" {default}.")).unwrap_or_default();
+        let offered = if state.names_levels() { "" } else { ", if it offers this effort" };
+        let token = |level: &canonical::ModelLevel| format!("{PAIR}{}",
+            serde_json::to_string(&(&invocation, &level.value, &level.title)).expect("model and effort encoding"));
+        let items = levels.iter().map(|level| Item {
+            value: token(level), label: level.title.clone(),
+            description: if current.as_ref() == Some(&level.value) { "Keep current effort".into() } else { String::new() },
+            help: format!("Applied together with {model}{offered}.{default}"), ..Default::default()
+        }).collect();
+        let mut picker = Overlay::value_menu(&format!("{model} · Effort"), items);
+        if let Some(level) = levels.iter().find(|level| current.as_ref() == Some(&level.value)) { picker.select_value(&token(level)); }
+        if let Some(list) = self.overlay.take() { picker.set_parent(list); }
+        self.overlay = Some(picker);
+        self.dirty = true;
         true
     }
 
@@ -93,8 +115,8 @@ impl UiLoop {
             let (name, level) = state.settings_now().unwrap_or_else(|| ("Model".into(), None));
             let key = format!("Model · {choose}  ");
             let hint = "Shift+Tab effort";
-            if cells(&key) + cells(hint) + cells(&name) + level.as_deref().map_or(0, cells) + 4 <= room
-                && crate::settings::status_line() != crate::statusline::Mode::Off {
+            let beside = room.saturating_sub(cells(&key) + cells(hint) + crate::term::compose::FOOTER_GAP);
+            if self.bound_status().is_some_and(|status| status.tells_model(beside, crate::settings::status_line())) {
                 return Some((format!("{key}{hint}"), Some(cells(&key))));
             }
             let level = level.as_deref().unwrap_or("Effort");
@@ -176,21 +198,35 @@ impl UiLoop {
         let default = sets_default(snapshot, control_id);
         let state = &self.bound.as_ref().unwrap().commands.native;
         let combined = rows.iter().any(|row| row.action.starts_with(MODEL));
-        let paired = title == "Model" && !combined && state.combined().is_none()
-            && state.catalog.as_ref().and_then(|c| c.role(Role::Reasoning)).is_some();
+        let hidden = state.level_hidden();
+        let paired = title == "Model" && !combined && state.combined().is_none() && hidden.is_none()
+            && (state.names_levels() || state.catalog.as_ref().and_then(|c| c.role(Role::Reasoning)).is_some());
+        let kept = state.catalog.as_ref().filter(|_| paired).and_then(|catalog| catalog.control(control_id)).and_then(|control| state.keeps(control));
         let current = rows.iter().find(|row| row.current).map(|row| row.action.clone());
         let observed = snapshot.and_then(observed_settings_label).unwrap_or_else(|| rows.iter().find(|row| row.current)
             .map_or_else(|| "Current setting unknown".into(), |row| format!("Now {}", row.label)));
         for row in &mut rows {
+            if paired && state.names_levels() {
+                let levels = row.facts.first().and_then(|(_, model)| state.levels_of(model)).unwrap_or_default();
+                let lost = if levels.is_empty() { Some("effort") }
+                    else { kept.as_ref().filter(|kept| levels.iter().all(|level| level.value != kept.value)).map(|kept| kept.title.as_str()) };
+                if let Some(lost) = lost.filter(|_| !row.current) { row.cells = vec![format!("No {lost}")]; }
+                if !levels.is_empty() { row.facts.push(("Effort".into(), levels.into_iter().map(|level| level.title).collect::<Vec<_>>().join(", "))); }
+            }
             row.facts.push(("Runtime".into(), category.clone()));
             if let Some(default) = &default { row.facts.push(("New sessions".into(), default.clone())); }
         }
         let items = rows.iter().map(|row| Item { value: row.action.clone(), label: row.label.clone(), description: row.description.clone(),
             search: row.search.clone(), ..Default::default() }).collect();
-        let owner = self.active_session().map(|session| self.runtime_label(&session)).unwrap_or_else(|| category.clone());
+        let owner = if category.is_empty() { self.active_session().map(|session| self.runtime_label(&session)).unwrap_or_default() }
+            else { category.clone() };
         let impact = default.unwrap_or_else(|| "This conversation · Draft kept".into());
         let status = if combined { format!("Ctrl+E Effort · {impact}") }
-            else if paired { format!("Ctrl+E Use, then choose effort · {impact}") }
+            else if let Some(reason) = hidden { reason }
+            else if paired { match kept {
+                Some(level) => format!("Ctrl+E Effort · Keeps {}{} · {impact}", level.title, if state.names_levels() { "" } else { " if offered" }),
+                None => format!("Ctrl+E Effort, or the program sets it · {impact}"),
+            } }
             else { impact };
         let view = BrowserView { context: owner, summary: observed,
             categories: vec![BrowserCategory { id: category.clone(), label: category }],
@@ -246,18 +282,19 @@ fn observed_settings_label(snapshot: &Snapshot) -> Option<String> {
     let settings = snapshot.parts.current_settings.as_ref()?;
     let model = settings.model.value.as_ref();
     let reasoning = settings.reasoning.value.as_ref();
+    let titled = |role: Role, value: &str| {
+        let control = snapshot.parts.catalog.value.as_ref()?.role(role)?;
+        let Input::Choice { options, .. } = &control.input else { return None; };
+        options.iter().find(|option| option.value == value).map(|option| option.title.as_str())
+    };
     let mut parts = Vec::new();
     if let Some(model) = model {
-        let label = model.id.as_ref().and_then(|id| {
-            let control = snapshot.parts.catalog.value.as_ref()?.role(Role::Model)?;
-            let Input::Choice { options, .. } = &control.input else { return None; };
-            options.iter().find(|option| option.value == *id).map(|option| option.title.as_str())
-        }).unwrap_or(&model.label);
+        let label = model.id.as_ref().and_then(|id| titled(Role::Model, id)).unwrap_or(&model.label);
         parts.push(if settings.model.ready() { format!("Model: {label}") }
             else { format!("Last observed model: {label}") });
     }
     if let Some(reasoning) = reasoning {
-        let label = reasoning.label.as_deref().unwrap_or(&reasoning.value);
+        let label = reasoning.label.as_deref().or_else(|| titled(Role::Reasoning, &reasoning.value)).unwrap_or(&reasoning.value);
         parts.push(if settings.reasoning.ready() { format!("Effort: {label}") }
             else { format!("Last observed effort: {label}") });
     }

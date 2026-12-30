@@ -63,17 +63,15 @@ impl Transcript {
             }
             Signal::ApprovalRequested(event) => {
                 self.finish_exploration();
-                if let Some(id)=event["id"].as_str().filter(|id|!self.permissions.iter().any(|waiting|waiting==id)) {
-                    self.permissions.push(id.to_owned());
-                    self.permission_words.insert(id.to_owned(),crate::ui::output_lifecycle::approval_words(&event));
-                }
-                if let Some(lines)=crate::ui::output_lifecycle::approval_request_lines(&event,self.permissions.len()==1) {
+                let asked=crate::ui::output_lifecycle::permission(&event);
+                let in_rows=asked.as_ref().is_some_and(|asked|asked.response_form.is_some()) && std::env::var_os("OX_ONCE").is_none();
+                self.permissions.extend(asked.filter(|asked|!self.permissions.iter().any(|waiting|waiting.request_id==asked.request_id)));
+                if let Some(lines)=crate::ui::output_lifecycle::approval_request_lines(&event,self.permissions.len()==1).filter(|_|!in_rows) {
                     self.show_output_lines(lines,false);
                 }
             }
             Signal::ApprovalResolved(event) => {
-                self.permissions.retain(|waiting|event["id"]!=waiting.as_str());
-                self.permission_words.retain(|waiting,_|event["id"]!=waiting.as_str());
+                self.permissions.retain(|waiting|event["id"]!=waiting.request_id.as_str());
                 if let Some(lines)=crate::ui::output_lifecycle::approval_result_lines(&event) {
                     self.show_output_lines(lines,false);
                 }

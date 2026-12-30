@@ -744,7 +744,9 @@ impl Transcript {
                     full.push(process_tool.to_string());
                     self.tool_names.insert(id.clone(), process_tool.to_string());
                 }
-                full.extend(tool_result_lines(name, result, err));
+                let answers = (self.tool_names.get(&id).is_some_and(|name| name == super::asked::ASKS) && !failed)
+                    .then(|| super::asked::answers(&args, &super::cards::result_text(result))).flatten();
+                full.extend(answers.unwrap_or_else(|| tool_result_lines(name, result, err)));
                 if name == "edit" && !failed && tool.result_diff.is_some() {
                     self.tool_diff_ids.insert(id.clone());
                 } else {
@@ -758,11 +760,13 @@ impl Transcript {
                 let (family,verb)=match name {
                     "WebSearch"|"WebFetch"=>(Family::Web,"Web"),
                     "todo"|"TodoWrite"|"update_plan"=>(Family::Plan,"Plan"),
+                    super::asked::ASKS=>(Family::Tool,"Asked"),
                     _=>(Family::Tool,"Tool"),
                 };
                 let before=self.card_snapshots.get(&id).cloned();
+                let completeness=if name==super::asked::ASKS && !done {Completeness::Complete} else {card_completeness(tool,done)};
                 self.remember_card(CardSnapshot::structured(&id,family,verb,full.first().map(String::as_str).unwrap_or(name),
-                    &full.get(1..).unwrap_or_default().join("\n"),card_state(tool,done),card_completeness(tool,done),before.as_deref()));
+                    &full.get(1..).unwrap_or_default().join("\n"),card_state(tool,done),completeness,before.as_deref()));
             }
             self.tool_full.insert(id.clone(), full.clone());
         }
@@ -955,7 +959,9 @@ impl Transcript {
             let name = self.tool_names.get(id).map(String::as_str)
                 .filter(|name| !name.is_empty() && header.starts_with(name));
             let call = name.is_some_and(|name| !super::cards::has_header_arm(name));
-            let verb = call.then_some(if running { "Calling" } else if failed { "Failed" } else { "Called" });
+            let asks = !call && self.tool_names.get(id).is_some_and(|name| name == super::asked::ASKS);
+            let verb = if asks { Some(if running { "Asking" } else { "Asked" }) }
+                else { call.then_some(if running { "Calling" } else if failed { "Failed" } else { "Called" }) };
             if let (true, Some(name)) = (color, name) {
                 let open = if call { crate::color256::role(crate::status_style::Role::Working) } else { "\x1b[1m".into() };
                 let close = if call { "\x1b[39m" } else { "\x1b[22m" };

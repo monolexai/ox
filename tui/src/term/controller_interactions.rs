@@ -1,11 +1,12 @@
 use super::*;
 use crate::management::{Action, ActionKind, Answer, AnswerValue, Attention, Decision, Outcome, Question, QuestionKind, Response, ResponseOption};
-use crate::management::form::{Draft, Event as FormEvent};
+use crate::management::form::{Draft, Event as FormEvent, ModelQuestion};
 use canonical_core::session_control as canonical;
 use std::collections::{BTreeMap, BTreeSet};
 
 const QUESTION: &str = "runtime-question";
 const ANSWER: &str = "\u{1e}runtime-answer:";
+const KEYS_REST: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -55,6 +56,10 @@ impl State {
         if receipt.outcome != Outcome::Rejected { return None; }
         self.shown = None;
         Some(receipt.message.clone())
+    }
+    fn asked(&self) -> Option<&Attention> {
+        self.pending.iter().find(|attention| attention.response_form.is_some() && !self.closed_requests.contains(&attention.request_id)
+            && self.canonical_live.as_ref().is_none_or(|live| live.contains(&attention.request_id)))
     }
     pub(super) fn waiting(&self) -> bool { self.pending.iter().any(|attention| !self.closed_requests.contains(&attention.request_id)) }
     pub(super) fn awaiting(&self) -> bool { self.editor.iter().chain(self.retained.iter()).any(|editor| editor.awaiting) }
@@ -326,6 +331,37 @@ impl UiLoop {
         }
         self.dirty = true;
         true
+    }
+    pub(super) fn poll_asked(&mut self) {
+        let asked = match &self.bound {
+            Some(bound) => bound.interactions.asked().filter(|_| !bound.changes_in_a_terminal()),
+            None => self.transcript.permissions.iter().find(|asked| asked.response_form.is_some()),
+        };
+        if match (&self.transcript.chat_question, asked) {
+            (Some(shown), Some(asked)) => shown.asks(asked),
+            (shown, asked) => shown.is_none() && asked.is_none(),
+        } { return; }
+        if self.typed_at.is_some_and(|at| at.elapsed() < KEYS_REST) {
+            self.dirty |= self.transcript.chat_question.take().is_some();
+            return;
+        }
+        let following = self.bound.is_none() && self.client.is_observing();
+        let next = asked.cloned().and_then(|asked| ModelQuestion::open(asked, !self.input.is_empty(), following));
+        self.dirty |= next.is_some() || self.transcript.chat_question.is_some();
+        self.transcript.chat_question = next;
+    }
+    pub(super) fn chat_answered(&mut self, operation: &str, receipt: &crate::management::Receipt) {
+        match self.transcript.chat_question.take() {
+            Some(ModelQuestion::Sending(id, mut editor)) if id == operation => {
+                if matches!(receipt.outcome, Outcome::Accepted | Outcome::Completed) {
+                    if let Some(bound) = self.bound.as_mut() { bound.interactions.closed_requests.insert(editor.request().to_owned()); }
+                } else {
+                    editor.refused(receipt.message.clone());
+                    self.transcript.chat_question = Some(ModelQuestion::Open(editor));
+                }
+            }
+            asked => self.transcript.chat_question = asked,
+        }
     }
     pub(super) fn bound_interaction_open(&self) -> bool {
         self.bound.as_ref().is_some_and(|bound| bound.interactions.open())

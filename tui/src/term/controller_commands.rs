@@ -15,6 +15,7 @@ pub(super) struct State {
     queued: std::collections::VecDeque<String>,
     picker: bool,
     pub(super) native_picker: bool,
+    pub(super) ahead: Vec<u8>,
 }
 
 struct Pending { id: u64, line: String, origin: Option<super::runtime_controls::Draft>, unknown: bool, at: Instant }
@@ -27,6 +28,9 @@ impl State {
     }
     pub(super) fn running(&self) -> bool {
         !self.queued.is_empty() || self.pending.as_ref().is_some_and(|pending| !pending.unknown)
+    }
+    pub(super) fn opens_picker(&self) -> bool {
+        self.native_picker && self.pending.as_ref().is_some_and(|pending| !pending.unknown)
     }
     pub(super) fn queue(&mut self, line: String) { self.queued.push_back(line); }
     pub(super) fn shell_queued(&self, chat: &dyn crate::terminal_source::ChatSurface) -> bool {
@@ -127,7 +131,7 @@ impl UiLoop {
         if selector != bound.commands.selector {
             if bound.commands.picker { self.overlay = None; }
             let mut native = std::mem::take(&mut bound.commands.native);
-            native.reset_observation();
+            if bound.commands.selector.as_deref() == Some("") { native.named_first(); } else { native.reset_observation(); }
             bound.commands = State { native, selector: selector.clone(), next: bound.commands.next,
                 wanted: bound.commands.wanted.take(), queued: std::mem::take(&mut bound.commands.queued), ..Default::default() };
             self.palette = None;
@@ -385,6 +389,8 @@ impl UiLoop {
             || bound.link.as_ref().and_then(|link| link.selector.as_deref()).unwrap_or_default() != selector
             || !bound.commands.pending.as_ref().is_some_and(|pending| pending.id == id) { return; }
         let mut pending = bound.commands.pending.take().unwrap();
+        let ahead = std::mem::take(&mut bound.commands.ahead);
+        let written = result.is_ok();
         match result {
             Ok(text) => {
                 match pending.origin.take() {
@@ -405,6 +411,7 @@ impl UiLoop {
                 bound.commands.pending = Some(pending);
             },
         }
+        if written && !ahead.is_empty() { self.native_typed(ahead); }
         if let Some(next) = self.bound.as_mut().filter(|bound| bound.commands.pending.is_none())
             .and_then(|bound| bound.commands.queued.pop_front()) {
             self.bound_command(&next, false);
