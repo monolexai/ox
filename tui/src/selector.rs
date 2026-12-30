@@ -110,6 +110,7 @@ pub enum Kind {
 pub struct Overlay {
     browser: Option<browser::Browser>,
     setup_press: Option<browser::BrowserTarget>,
+    setup_origin: Option<(usize, usize)>,
     parent: Option<Box<Overlay>>,
     detail: Option<crate::ui::detail::Detail>,
     pub title: String,
@@ -444,6 +445,7 @@ impl Overlay {
             let selected = self.selected_value();
             next.filter = std::mem::take(&mut self.filter);
             next.setup_press = self.setup_press.take();
+            next.setup_origin = self.setup_origin;
             next.index = self.index.min(next.filtered().len().saturating_sub(1));
             next.select_value(&selected);
             *self = next;
@@ -482,6 +484,9 @@ impl Overlay {
         view.primary_label = if running {"Queue"} else {"Use now"}.into();
         view.summary = if now.is_empty() { "No active model".into() }
             else if running {format!("Running {answers}")} else {format!("Now {now}")};
+        if !transcript.thinking.is_empty() && *answers == now {
+            view.summary.push_str(&format!(" · {}", transcript.thinking));
+        }
         view.next = if !transcript.queued_models.is_empty() {
             format!("After reply {}",transcript.queued_models.join(" → "))
         } else if *answers != now {
@@ -545,7 +550,10 @@ impl Overlay {
                 if let Some(cell)=row.cells.first_mut() {*cell=company.into();}
                 if let Some(listed)=view.categories.iter_mut().find(|listed|listed.id==row.category) {listed.label=company.into();}
             }
-            let levels=model["thinkingLevels"].as_array().map(|levels|levels.iter().filter_map(|v|v.as_str()).collect::<Vec<_>>().join("/")).unwrap_or_default();
+            let offered: Vec<_> = model["thinkingLevels"].as_array().into_iter().flatten()
+                .filter_map(|level| level.as_str().map(str::to_owned)).collect();
+            let levels = offered.join("/");
+            self.native_levels.insert(row.action.clone(), offered);
             let window=model["contextWindow"].as_u64().filter(|window|*window>0);
             let over_context=window.zip(context).filter(|(window,used)|used>window);
             let window_text=window.map(|window|if window<1000 {window.to_string()} else {format!("{}k",window/1000)}).unwrap_or_else(||"?".into());
@@ -952,6 +960,7 @@ impl Overlay {
         Self {
             browser: None,
             setup_press: None,
+            setup_origin: None,
             parent:None,
             detail: None,
             title: title.into(),
@@ -1434,6 +1443,12 @@ impl Overlay {
         let selected = filtered.get(self.index);
         if height >= 10 { push_border(&mut view.lines, &mut view.border_rows, width); }
         if height >= 3 { view.lines.push(presentation::fit_cell(&self.title, width)); }
+        if editing {
+            if let Some((row, _)) = self.setup_origin {
+                let target = row.min(height.saturating_sub(2)).max(view.lines.len());
+                view.lines.resize(target, String::new());
+            }
+        }
         if height >= 7 || editing || !self.filter.is_empty() && height >= 4 {
             let value = self.filter.replace('\n', " ↵ ").replace('\t', " ⇥ ");
             let text = input_tail(&value, width.saturating_sub(3));
@@ -1442,13 +1457,33 @@ impl Overlay {
             view.lines.push(if !editing && text.is_empty() { "  Type to filter".into() } else { format!("{SEARCH_PROMPT}{text}") });
         }
         let help = if editing { self.input_hint.as_str() }
-            else { selected.map_or("Clear the filter to see all choices.", |row| row.help.as_str()) };
-        let hint_rows = if height >= 13 { 3 } else if height >= 10 { 2 } else if height >= 5 { 1 } else { 0 };
+            else { selected.map_or("Clear the filter to see all choices.", |row| {
+                if row.help.trim() == row.label { "" } else { row.help.as_str() }
+            }) };
+        let mut hint_rows = if height >= 13 { 3 } else if height >= 10 { 2 } else if height >= 5 { 1 } else { 0 };
         let footer = height.saturating_sub(1);
+        if let Some((row, _)) = self.setup_origin {
+            hint_rows = hint_rows.min(footer.saturating_sub(row + 5));
+        }
         let list_end = footer.saturating_sub(hint_rows);
         if !editing {
             self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, list_end + 1);
-            view.lines.resize(list_end.max(1), String::new());
+            if self.setup_origin.is_some() && !filtered.is_empty() {
+                if let Some(y) = view.search_row.filter(|_| self.filter.is_empty() && view.items.len() < filtered.len()) {
+                    view.lines[y] = truncate_cells(&format!("  Type to filter  ·  {}/{}", self.index + 1, filtered.len()), width);
+                }
+                if hint_rows == 0 {
+                    let start = view.search_row.map_or(0, |y| y + 1);
+                    let end = view.items.first().map_or(start, |(y, _)| *y);
+                    let free = (start..end).filter(|y| !view.header_rows.contains(y));
+                    for (y, line) in free.zip(help_lines(help, width.saturating_sub(2))) {
+                        view.lines[y] = format!("  {line}");
+                    }
+                }
+            }
+            let hint_at = if hint_rows == 0 { list_end }
+                else { (view.lines.len() + 1).max(10).min(list_end) };
+            view.lines.resize(hint_at.max(1), String::new());
         }
         let space = footer.saturating_sub(view.lines.len());
         view.lines.extend(help_lines(help, width.saturating_sub(2)).into_iter().take(space).map(|line| format!("  {line}")));
@@ -1692,7 +1727,8 @@ impl Overlay {
             self.kind,
             Kind::Resume | Kind::Trust | Kind::Confirm | Kind::StopRoot | Kind::Model
         ) && !(self.kind == Kind::Browse && filtered.iter().any(|item| item.root.is_some()));
-        let col_w = if self.session_setup() && self.headings.0 == "Setting" && width >= 22 {
+        let settings_header = self.session_setup() && self.headings.0 == "Setting" && width >= 22;
+        let col_w = if settings_header {
             14.min(width.saturating_sub(12))
         } else if use_table {
             table_column_width(&filtered, self.kind, width, rail_w)
@@ -1700,23 +1736,35 @@ impl Overlay {
             0
         };
         *col_width = col_w;
-        if col_w > 0 && width >= 44 && (!fitted || room >= 3) && (fitted || height >= 10) {
+        if col_w > 0 && (width >= 44 || settings_header) && (!fitted || room >= 3) && (fitted || height >= 10) {
             if let Some((left_h, right_h)) = self.table_headings() {
                 header_rows.push(out.len());
                 out.push(presentation::table_header(left_h, right_h, col_w, rail_w, width, false));
                 room = room.saturating_sub(1);
             }
         }
-        let max = if picker { self.max_list_rows(height).min(room) } else { self.max_list_rows(height) };
-        let max = if fitted && filtered.len() > max && max > 1 && max == room {
+        let origin = self.setup_origin.filter(|_| self.session_setup());
+        if let Some((row, initial)) = origin {
+            let gap = row.saturating_sub(initial + out.len()).min(room.saturating_sub(1));
+            out.resize(out.len() + gap, String::new());
+            room -= gap;
+        }
+        let max = if self.session_setup() { room } else if picker { self.max_list_rows(height).min(room) } else { self.max_list_rows(height) };
+        let max = if origin.is_none() && fitted && filtered.len() > max && max > 1 && max == room {
             max - 1
         } else {
             max
         };
-        let (start, end) = self.pointer_anchor
-            .map(|anchor| visible_range(anchor, filtered.len(), max))
-            .filter(|(start, end)| (*start..*end).contains(&self.index))
-            .unwrap_or_else(|| visible_range(self.index, filtered.len(), max));
+        let (start, end) = if let Some((row, initial)) = origin {
+            let offset = row.saturating_sub(out.len()).min(max.saturating_sub(1));
+            let start = initial.saturating_sub(offset).min(self.index).max((self.index + 1).saturating_sub(max));
+            (start, (start + max).min(filtered.len()))
+        } else {
+            self.pointer_anchor
+                .map(|anchor| visible_range(anchor, filtered.len(), max))
+                .filter(|(start, end)| (*start..*end).contains(&self.index))
+                .unwrap_or_else(|| visible_range(self.index, filtered.len(), max))
+        };
         let gap = presentation::table_gap(width);
         let gap_w = cells(gap);
         for i in start..end {
@@ -1755,7 +1803,7 @@ impl Overlay {
                 out.push(self.item_line(item, i == self.index, width));
             }
         }
-        if (start > 0 || end < filtered.len())
+        if origin.is_none() && (start > 0 || end < filtered.len())
             && (!fitted || end - start < room)
         {
             let position = format!("  ({}/{})", self.index + 1, filtered.len());

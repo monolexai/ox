@@ -19,6 +19,10 @@ impl History {
         self.window_prompt = None;
     }
 
+    pub(super) fn take_back_window_prompt(&mut self, input: &mut LineEditor) {
+        if let Some((id, ..)) = self.window_prompt.clone() { self.settle_window_prompt(&id, true, input); }
+    }
+
     pub(super) fn push_owned(&mut self, text: &str, editor: &LineEditor) {
         self.push(text);
         let Some(index)=self.entries.len().checked_sub(1).filter(|index|self.entries[*index]==text) else {return;};

@@ -1,6 +1,5 @@
 use canonical_core::observation::{Preview, SegmentKind, Support, View};
 use serde_json::Value;
-const MAX_PAINT_ROWS: usize = 4096;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -75,12 +74,6 @@ impl State {
             rows.extend(crate::paint::wrap_cols(label, width.max(1)));
             for line in segment.text.lines() {
                 rows.extend(crate::paint::wrap_cols(&line.replace('\t', "    "), width.max(1)));
-                if rows.len() >= MAX_PAINT_ROWS { break; }
-            }
-            if rows.len() >= MAX_PAINT_ROWS {
-                rows.truncate(MAX_PAINT_ROWS);
-                rows.push("Preview clipped · return to TTY for the screen".into());
-                break;
             }
         }
         Some(rows)

@@ -9,6 +9,7 @@ pub(crate) fn controls(summary: String, items: &[super::Item]) -> BrowserView {
             "/model" => ("Models","Open","This chat"),
             "/thinking" => ("Thinking level","Open","This chat"),
             "/change-harness" => ("Change harness","Options","New chat"),
+            "/continue-harness" => ("Continue in another harness","Options","This chat"),
             "/login" => ("Connections","Open","Sign in"),
             "/settings" => ("Settings","Open",""),
             "/tasks" => ("Work and tasks","Open","Activity"),
@@ -29,6 +30,7 @@ pub(crate) fn controls(summary: String, items: &[super::Item]) -> BrowserView {
         let description=if !item.description.is_empty(){item.description.clone()}else{match item.value.as_str(){
             "/model"=>"Choose for this chat or save a default",
             "/change-harness"=>"Open a separate chat · Keep the original",
+            "/continue-harness"=>"Copy this conversation · Keep the original",
             "/login"=>"Review connections and sign-in methods",
             "/workspace-sources"=>"View the selected machine and its workspaces",
             _=>scope,

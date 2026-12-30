@@ -107,7 +107,7 @@ impl Browser {
         canvas.hit(x, top, width, end - top, BrowserTarget::Inspect(row.id.clone()));
     }
 
-    fn shortcuts(&self, canvas: &mut Canvas, row: &BrowserRow, x: usize, y: usize, width: usize) {
+    fn shortcuts(&self, canvas: &mut Canvas, row: &BrowserRow, x: usize, y: usize, width: usize, effort: bool) {
         let starred = row.filters.iter().any(|tag| tag == "starred");
         let here = row.facts.iter().any(|(name, value)| name == "Price" && value == "on this computer");
         let trial = match (width >= 57, here) {
@@ -118,6 +118,12 @@ impl Browser {
         let star = if width >= 57 {format!("Ctrl+F {star} for cycle")} else {format!("^F {star}")};
         let save = if width >= 57 { "Ctrl+S Default" } else { "^S Default" };
         let mut at = x;
+        if effort {
+            let key = if width >= 74 { "Ctrl+E Effort" } else { "^E Effort" };
+            canvas.put_painted(at, y, presentation::hint(&fit(key, width)));
+            canvas.hit(at, y, cells(key).min(width), 1, BrowserTarget::Shortcut(row.id.clone(), 'e'));
+            at += cells(key) + 2;
+        }
         for (ch, label) in [('t',trial),('f',star.as_str()),('s',save)] {
             let size = cells(label);
             if at+size > x+width { break; }
@@ -241,9 +247,11 @@ impl Browser {
         let next_lines = if rows>=8 && cells(&self.view.summary)+3+cells(&self.view.next)>inner {
             wrapped(&self.view.next,inner,rows.saturating_sub(10).max(1))
         } else {Vec::new()};
-        let query_y = line + usize::from(title) + usize::from(scope) + next_lines.len();
+        let after_title = line + usize::from(title);
+        let after_scope = after_title + usize::from(scope) + next_lines.len();
+        let query_y = if setup { after_title } else { after_scope };
         let heading = rows >= 10 && inner >= 38;
-        let top = query_y + usize::from(rows >= 3) + usize::from(facets) + usize::from(heading);
+        let top = after_scope + usize::from(rows >= 3) + usize::from(facets) + usize::from(heading);
         let model = overlay.kind == Kind::Model;
         let hints = model && rows >= 6;
         let controls = 1 + usize::from(hints);
@@ -271,7 +279,19 @@ impl Browser {
         let rule = rows>=14 && (setup || top+controls+note.len()+keep.max(3)<rows);
         let foot = controls + note.len() + usize::from(rule);
         let end = rows.saturating_sub(foot);
+        let origin = overlay.setup_origin.map(|(row, _)| row.min(end.saturating_sub(1)));
+        let top = top.max(origin.unwrap_or(0));
         let space = end.saturating_sub(top);
+        let offset = if let (Some(_), Some(index)) = (origin, focus) {
+            let at = self.state.result_offset.get()
+                .filter(|_| self.state.capacity.get() == space || !batch[index].current)
+                .unwrap_or(index);
+            let start = at.min(index).max((index + 1).saturating_sub(space.max(1)));
+            self.state.result_offset.set(Some(start));
+            start
+        } else {
+            self.result_start(focus, batch.len(), space, space / 2)
+        };
         self.state.capacity.set(space.max(1));
         self.state.category_capacity.set(1);
         if title {
@@ -285,7 +305,7 @@ impl Browser {
             canvas.hit(width-pad-size, line, size, 1, BrowserTarget::ToggleLayout);
         }
         if scope {
-            let y=line+usize::from(title);
+            let y=after_title+usize::from(setup);
             let extra=cells(&self.view.next);
             let available=if !next_lines.is_empty() || extra==0 {inner} else {inner.saturating_sub((extra+3).min(inner/2))};
             let now=compact(&self.view.summary, available);
@@ -301,7 +321,9 @@ impl Browser {
             }
         }
         if rows >= 3 {
-            let counter = if inner < 32 { String::new() } else if count == 1 { "1 result".into() } else {format!("{count} results")};
+            let counter = if inner < 32 { String::new() }
+                else if setup && offset > 0 { format!("{}–{} / {}", offset + 1, (offset + space).min(batch.len()), batch.len()) }
+                else if count == 1 { "1 result".into() } else {format!("{count} results")};
             let room = inner.saturating_sub(cells(&counter) + 1);
             let query = tail(&self.state.query, room.saturating_sub(3));
             canvas.put_style(pad, query_y, 2, "> ", Style::Accent, false, true);
@@ -316,7 +338,7 @@ impl Browser {
                 canvas.cursor = Some((query_y, (pad + 2 + cells(&query)).min(width - 1)));
             }
         }
-        if facets { self.render_facets(&mut canvas, pad, query_y + 1, inner, true); }
+        if facets { self.render_facets(&mut canvas, pad, after_scope + 1, inner, true); }
         let state_w = if folders && list >= 44 { list / 2 } else if list >= 62 { 19 } else if list >= 34 { 13 }
             else if model {list.saturating_sub(14).min(4)} else { list.saturating_sub(13).min(8) };
         let source_w = if list >= 45 && self.view.columns.iter().any(|c| c.id == "provider") { 14 }
@@ -359,7 +381,6 @@ impl Browser {
                 canvas.put_painted(pad + list - state_w + off, y, hdr_cell(state_label, state_w - off));
             }
         }
-        let offset = self.result_start(focus, batch.len(), space, space / 2);
         canvas.hit(pad, top, list, space, BrowserTarget::Results);
         if batch.is_empty() {
             canvas.put(pad, top, list, &self.view.empty_message, Level::Secondary, false, false);
@@ -477,7 +498,7 @@ impl Browser {
         }
         if wide {
             if let Some(row) = selected {
-                self.inspector(&mut canvas, row, pad+list+2, inner-list-2, query_y+1+usize::from(facets), end);
+                self.inspector(&mut canvas, row, pad+list+2, inner-list-2, after_scope+1+usize::from(facets), end);
             }
         }
         if rule {
@@ -488,7 +509,8 @@ impl Browser {
         }
         if hints {
             if let Some(row) = selected.filter(|row| !row.always && row.enabled) {
-                self.shortcuts(&mut canvas, row, pad, rows-2, inner);
+                let effort = overlay.native_levels.get(&row.action).is_some_and(|levels| levels.iter().any(|level| level != "default"));
+                self.shortcuts(&mut canvas, row, pad, rows-2, inner, effort);
             }
         }
         if !setup { self.picker_footer(&mut canvas, selected, pad, rows-1, inner); }

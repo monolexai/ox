@@ -4225,7 +4225,7 @@ impl SidebarPanel {
         self.write(sides);
     }
 
-    fn open_root(&self, transcript: &mut Transcript, socket: &Path) -> Option<Request> {
+    pub(crate) fn open_root(&self, transcript: &mut Transcript, socket: &Path) -> Option<Request> {
         let root = self.roots.iter().find(|root| root.socket == socket)?;
         if self.own.as_deref() == Some(socket) {
             return Some(Request::Here);

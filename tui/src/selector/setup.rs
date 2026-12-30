@@ -8,6 +8,10 @@ impl Overlay {
         self.session_setup() || self.new_runtime_setup()
     }
 
+    pub(crate) fn open_at(&mut self, row: Option<usize>) {
+        self.setup_origin = row.map(|y| (y, self.index));
+    }
+
     pub(crate) fn cancel_setup_press(&mut self) {
         self.setup_press = None;
     }

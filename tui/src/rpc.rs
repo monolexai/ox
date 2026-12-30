@@ -337,6 +337,10 @@ impl RuntimeClient {
         self.observing
     }
 
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote
+    }
+
     pub(crate) fn auth_owner_epoch(&self) -> &str {
         &self.auth_owner_epoch
     }

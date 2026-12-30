@@ -245,6 +245,7 @@ pub(super) struct ResumePrompt {
     session: SessionId,
     text: String,
     revision: u64,
+    copied: bool,
 }
 
 struct QueuedPrompt {
@@ -2603,11 +2604,12 @@ impl UiLoop {
                 session,
                 text,
                 revision: self.input.content_revision,
+                copied: false,
             });
             self.transcript.show_status(RESUMING_PROMPT);
         } else if self.resume_review.as_ref() == Some(&session)
             || self.overlay.as_ref().is_some_and(|overlay| overlay.in_scope(RESUME_DESTINATIONS)) {
-            self.review_prompt = Some(ResumePrompt { session, text, revision: self.input.content_revision });
+            self.review_prompt = Some(ResumePrompt { session, text, revision: self.input.content_revision, copied: false });
         }
     }
 
@@ -2621,7 +2623,7 @@ impl UiLoop {
         let Some(prompt) = bound.resume_prompt.as_ref() else { return; };
         let refusal = if self.input.content_revision != prompt.revision {
             Some("Message changed while resuming; press Enter to send")
-        } else if !bound.stored && bound.link.as_ref().and_then(|link| link.selector.as_deref())
+        } else if !bound.stored && !prompt.copied && bound.link.as_ref().and_then(|link| link.selector.as_deref())
             .is_some_and(|selector| selector != prompt.session.selector()) {
             Some("The resumed session changed; the draft is kept")
         } else { None };
@@ -2632,7 +2634,7 @@ impl UiLoop {
             return;
         }
         if bound.stored || !bound.link.as_ref().is_some_and(|link| {
-            link.has_chat() && link.selector.as_deref() == Some(prompt.session.selector().as_str())
+            link.has_chat() && (prompt.copied || link.selector.as_deref() == Some(prompt.session.selector().as_str()))
         }) {
             return;
         }
@@ -2909,7 +2911,7 @@ impl UiLoop {
         let created = std::mem::take(&mut self.creating);
         if let (Some(group),Ok(session))=(group,&result) {self.place_new_harness_chat(group,session.clone());}
         match result {
-            Ok(session) if prompt.as_ref().is_some_and(|prompt| prompt.session != session
+            Ok(session) if prompt.as_ref().is_some_and(|prompt| !prompt.copied && prompt.session != session
                 && !self.terminals.reviews_resume(&prompt.session)) => {
                 self.keep_held("The resumed terminal did not match the session; the draft is kept");
                 self.read_sidebar();
@@ -2924,7 +2926,9 @@ impl UiLoop {
                     if !self.keep_held(&said) { self.transcript.show_status(&said); }
                     self.read_sidebar();
                 }
-                if let Some(mut prompt) = prompt {
+                if self.selection.is_some() {
+                    self.continuing = prompt.is_some();
+                } else if let Some(mut prompt) = prompt {
                     if let Some(bound) = self.bound.as_mut().filter(|bound| !bound.stored && bound.session == session
                         && !bound.link.as_ref().is_some_and(|link| link.state == CHAT_INIT_UNAVAILABLE)) {
                         prompt.revision = self.input.content_revision;
@@ -2957,7 +2961,10 @@ impl UiLoop {
                 self.transcript.show_status(&said);
                 self.keep_held(&said);
                 if let Some(session) = resumed_session {
-                    if self.terminals.resume_review_changed(&session) && self.terminals.review_resume(&session, None).is_ok() {
+                    if self.terminals.resume_unavailable(&session) {
+                        self.start_continue(session);
+                        self.review_prompt = prompt.filter(|_| self.resume_review.is_some());
+                    } else if self.terminals.resume_review_changed(&session) && self.terminals.review_resume(&session, None).is_ok() {
                         self.resume_review = Some(session);
                         self.changed_review = true;
                     } else { self.keep_taken_back(session, &said); }
@@ -2995,6 +3002,10 @@ impl UiLoop {
     pub(super) fn begin_resume(&mut self, session: SessionId) {
         self.dirty = true;
         if !self.resumes_in_a_terminal(&session) {
+            if self.terminals.continues(&session) {
+                self.start_continue(session);
+                return;
+            }
             let label = self.runtime_label(&session);
             self.transcript.show_status(&format!("{label} sessions are read here: they resume in no terminal"));
             return;
@@ -3060,6 +3071,9 @@ impl UiLoop {
         };
         match result {
             Ok(()) => {
+                let held = self.review_prompt.take()
+                    .filter(|prompt| prompt.session == session && prompt.revision == self.input.content_revision);
+                if let (Some(bound), Some(prompt)) = (self.bound.as_mut(), held) { bound.resume_prompt = Some(prompt); }
                 self.resuming = Some(session);
                 self.making.push_back(Instant::now());
                 self.transcript.show_status(RESUMING);
@@ -3089,10 +3103,11 @@ impl UiLoop {
         let (cols, rows) = self.native_size();
         match self.terminals.begin_reviewed_resume(&session, review, choice, cols, rows) {
             Ok(()) => {
+                let copied = choice.starts_with("copy-");
                 if let Some(prompt) = prompt.filter(|p| p.session == session && p.revision == self.input.content_revision
-                    && matches!(choice, "" | "resume" | "move")) {
+                    && (copied || matches!(choice, "" | "resume" | "move"))) {
                     if let Some(bound) = self.bound.as_mut() {
-                        bound.resume_prompt = Some(prompt);
+                        bound.resume_prompt = Some(ResumePrompt { copied, ..prompt });
                     }
                 }
                 self.resuming = Some(session);
@@ -3107,6 +3122,7 @@ impl UiLoop {
         self.dirty = true;
         let again = session.clone();
         if self.resuming.is_some() || !self.bind_admitted() || !self.making_admitted(move |ui| ui.start_continue(again)) { return; }
+        self.place_new();
         match self.terminals.review_continue(&session) {
             Ok(()) => {
                 self.resume_review = Some(session);
@@ -3175,11 +3191,12 @@ impl UiLoop {
                 })
                 .filter(|(offer, _)| unavailable.contains_key(offer)).collect()).unwrap_or_default();
             let runtimes = self.terminals.runtime_display();
-            crate::theme::set_runtime_facts(runtimes.clone());
+            let arrived = crate::theme::set_runtime_facts(runtimes.clone());
             panel.set_offers_readiness(&mut self.sides, readiness);
             panel.set_offers_with(&mut self.sides, offers, providers, brackets, short);
             panel.set_offer_presentations(&mut self.sides,presentations);
             panel.set_runtimes(&mut self.sides, runtimes, unavailable, steps);
+            if arrived { self.runtimes_arrived(); }
         }
     }
 

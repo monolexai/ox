@@ -13,7 +13,7 @@ impl UiLoop {
         if self.native.is_some()||self.preview_only(){return false;}
         let choices=self.fold_scene().fold_choices();
         if choices.is_empty(){self.transcript.show_status("No retained cards to fold");self.dirty=true;return true;}
-        let items=choices.into_iter().rev().take(256).map(|(id,label,expanded)|Item {
+        let items=choices.into_iter().rev().map(|(id,label,expanded)|Item {
             label:format!("{} {label}",if expanded {"Collapse"}else{"Expand"}),value:id,
             description:"Changes only this card; Esc keeps its current state".into(),..Default::default()
         }).collect();

@@ -773,6 +773,12 @@ pub(super) fn submit_line(
         }
         action => action?,
     };
+    if matches!(&action, Action::Prompt(_)) && !client.is_unattached() && transcript.template_catalog.pending.is_none() {
+        if let Some(word) = slash::unknown_command(&typed, commands) {
+            transcript.show_warning(&format!("No command /{word}. /help lists them; with a space before the / it is sent as text."));
+            return Ok(KeyAction::KeepDraft);
+        }
+    }
     if !matches!(&action, Action::Prompt(_) | Action::KeepDraft) {
         history.push_owned(&text,input);
         input.clear();
@@ -810,7 +816,7 @@ pub(super) fn submit_line(
                 }
             } else {
                 match client.send(user_turn_rpc(transcript.streaming, &prepared, images)) {
-                    Ok(id) => window_prompt = client.is_observing().then_some(id),
+                    Ok(id) => window_prompt = (client.is_observing() || client.is_remote()).then_some(id),
                     Err(error) => {
                         transcript.show_error(&error);
                         return Ok(KeyAction::Redraw);

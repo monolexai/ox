@@ -24,6 +24,7 @@ const NO_CLOSED: &str = "No recently closed sessions.";
 
 const READING: &str = "Reading the recent sessions…";
 const STILL_READING: &str = "The recent sessions are still being read; ask again once they are shown";
+const LATE: &str = "runtime-recent-pending";
 
 const NAME_ONE: &str = "say which session: /sidebar resume-session <provider/flavor:id>";
 
@@ -179,8 +180,12 @@ fn row_title(row: &RecentSession) -> String {
         .unwrap_or_else(|| one_line(&row.short))
 }
 
+fn runtime_word(provider: &str) -> String {
+    if matches!(provider, "ox" | "oxv1") { "OX".to_owned() } else { one_line(provider) }
+}
+
 fn row_words(row: &RecentSession, now: chrono::DateTime<chrono::Utc>) -> String {
-    let runtime = if matches!(row.provider.as_str(), "ox" | "oxv1") { "OX".to_owned() } else { one_line(&row.provider) };
+    let runtime = runtime_word(&row.provider);
     let folder = row.cwd.as_deref().and_then(last_folder).map(|folder| one_line(&folder));
     let when = row.closed_at.map(|closed_at| format!("closed {}", age(closed_at, now)))
         .or_else(|| row.last_at.map(|last_at| age(last_at, now)));
@@ -270,14 +275,26 @@ pub(super) fn items(list: List, scope: Option<&Scope>, recent: &RecentSessions, 
         let runtime = scope.map(|scope| format!(" {}", scope.id)).unwrap_or_default();
         items.insert(top, menu_row(&format!("{hidden} more closed…"), &format!("/sidebar {}{runtime}", List::Closed.verb())));
     }
+    let unread = unread_rows(recent, runtimes, !listed.rows.is_empty());
     match scope {
-        Some(scope) if listed.rows.is_empty() => vec![menu_row(&list.none_of(&scope.label), "")],
-        Some(_) => items,
-        None => {
-            items.extend(runtime_rows(list, recent, runtimes));
-            items
-        }
+        _ if listed.rows.is_empty() && !unread.is_empty() => items = unread,
+        Some(scope) if listed.rows.is_empty() => items = vec![menu_row(&list.none_of(&scope.label), "")],
+        _ => { items.splice(..0, unread); }
     }
+    if scope.is_none() { items.extend(runtime_rows(list, recent, runtimes)); }
+    items
+}
+
+fn unread_rows(recent: &RecentSessions, runtimes: &Runtimes, columns: bool) -> Vec<Item> {
+    let named = |told: &[&str]| recent.unavailable.iter().filter(|entry| told.contains(&entry.status.as_str()))
+        .map(|entry| runtimes.by_id(&entry.provider).map_or_else(|| runtime_word(&entry.provider), |runtime| runtime.label.clone()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
+    [("Not read here", named(&["runtime-history-unavailable", "runtime-reader-unavailable", "runtime-package-unavailable", "runtime-registry-unavailable", "list-failed"])),
+        ("Not read yet", named(&[LATE])),
+        ("Read in part", named(&["runtime-recent-incomplete", "listed-partial"]))].into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(label, names)| if columns { Item { description: format!("{names} sessions"), ..menu_row(label, "") } }
+            else { menu_row(&format!("{label}: {names} sessions"), "") }).collect()
 }
 
 fn found_items(list: List, found: &RecentSessions, query: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<Item> {
@@ -340,10 +357,12 @@ fn last_value(list: List, recent: &RecentSessions) -> String {
 pub(super) fn runtime_rows(list: List, recent: &RecentSessions, runtimes: &Runtimes) -> Vec<Item> {
     if list == List::Closed { return Vec::new(); }
     let listed = arranged(list, recent).0;
-    let on_list: std::collections::BTreeSet<&str> = listed.rows.iter().map(|row| row.provider.as_str()).collect();
-    let unread: std::collections::BTreeSet<&str> = recent.unavailable.iter().map(|entry| entry.provider.as_str()).collect();
+    let on_list: std::collections::BTreeSet<&str> = listed.rows.iter().map(|row| runtimes.current(&row.provider)).collect();
+    let unread: std::collections::BTreeSet<&str> = recent.unavailable.iter().filter(|entry| entry.status != LATE)
+        .map(|entry| entry.provider.as_str()).collect();
     runtimes.listed().into_iter()
         .filter(|runtime| runtime.lists_recent && (list == List::Sessions || runtime.resumable))
+        .filter(|runtime| runtimes.current(&runtime.id) == runtime.id)
         .filter(|runtime| !on_list.contains(runtime.id.as_str()) && !unread.contains(runtime.id.as_str()))
         .map(|runtime| menu_row(&format!("{} sessions…", runtime.label), &format!("/sidebar {} {}", list.verb(), runtime.id)))
         .collect()
@@ -356,7 +375,8 @@ pub(super) fn unavailable_words(recent: &RecentSessions) -> Option<String> {
     let named: Vec<String> = recent
         .unavailable
         .iter()
-        .map(|entry| format!("{} ({})", one_line(&entry.provider), one_line(&entry.status)))
+        .map(|entry| format!("{} ({})", runtime_word(&entry.provider),
+            if entry.status == LATE { "still reading".to_owned() } else { one_line(&entry.status) }))
         .collect();
     Some(format!("Not read here: {}", named.join(", ")))
 }
@@ -478,12 +498,16 @@ impl UiLoop {
             return Ok(());
         };
         let Some(answer) = self.terminals.poll_recent() else {
+            if !more && search.is_none() && self.transcript.work_notice().is_none() {
+                self.transcript.show_status(READING);
+                self.dirty = true;
+            }
             return Ok(());
         };
         self.recent.reading = None;
         self.dirty = true;
         if let Some(query) = search {
-            self.found_recent(&query, more, answer);
+            if self.overlay.as_ref().is_none_or(|overlay| overlay.filter_text() == query) { self.found_recent(&query, more, answer); }
             return Ok(());
         }
         if more {
@@ -544,6 +568,7 @@ impl UiLoop {
                         updating.recent.rows.push(row);
                     }
                 }
+                updating.recent.unavailable.retain(|entry| entry.status != LATE);
                 for entry in page.unavailable {
                     if !updating.recent.unavailable.contains(&entry) { updating.recent.unavailable.push(entry); }
                 }
@@ -650,6 +675,7 @@ impl UiLoop {
             Ok(page) if page.text.as_deref() == Some(query.trim()) => match updating.found.as_mut().filter(|_| more) {
                 Some(found) => {
                     found.rows.extend(page.rows);
+                    found.unavailable = page.unavailable;
                     found.next_cursor = page.next_cursor;
                 }
                 None => updating.found = Some(RecentSessions { closed: Vec::new(), ..page }),
@@ -665,6 +691,17 @@ impl UiLoop {
         self.show_found();
     }
 
+    pub(super) fn runtimes_arrived(&mut self) {
+        if self.recent.updating.as_ref().is_some_and(|updating| updating.query.trim().is_empty()) { self.show_recent(); }
+        let menu = self.overlay.as_ref().filter(|overlay| overlay.in_scope(MENU_SCOPE))
+            .map(|overlay| (overlay.browser_state().map(|state| state.query.clone()).unwrap_or_default(), overlay.selected_value()));
+        if let Some((typed, selected)) = menu {
+            self.open_menu();
+            self.overlay = self.overlay.take().map(|menu| menu.with_filter(&typed));
+            if let Some(menu) = self.overlay.as_mut() { menu.select_value(&selected); }
+        }
+    }
+
     fn show_recent(&mut self) {
         let runtimes = self.runtimes();
         let Some(updating) = self.recent.updating.as_mut() else { return; };
@@ -677,8 +714,9 @@ impl UiLoop {
             Some(found) => found_items(list, found, query, now),
             None => items(list, updating.scope.as_ref(), &updating.recent, &runtimes, now),
         };
+        let unread = updating.found.as_ref().is_some_and(|found| !unread_rows(found, &runtimes, true).is_empty());
         if updating.found.is_some() {
-            if (looking || !words.is_empty()) && rows.iter().all(|row| row.value.is_empty()) { rows.clear(); }
+            if (looking || unread || !words.is_empty()) && rows.iter().all(|row| row.value.is_empty()) { rows.clear(); }
             updating.said.all_named |= words.is_empty() && !looking;
             if !updating.said.all_named && rows.len() > NAMED_ROWS {
                 let hidden = rows.len() - NAMED_ROWS;
@@ -693,6 +731,10 @@ impl UiLoop {
             rows.push(Item { description: "what was said…".into(), ..found_row("Searching", "", query) });
         }
         rows.extend(said.and_then(|said| said_note(said, query, now)));
+        if let Some(found) = updating.found.as_ref().filter(|_| unread) {
+            let noted = unread_rows(found, &runtimes, !rows.is_empty());
+            rows.splice(..0, noted.into_iter().map(|row| Item { search: query.to_owned(), ..row }));
+        }
         updating.said.shown = true;
         if let Some(overlay) = self.overlay.as_mut() {
             if !looking { overlay.searched_for(query); }

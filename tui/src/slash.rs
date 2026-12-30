@@ -135,6 +135,17 @@ pub fn builtin(name: &str) -> Option<Option<Capability>> {
         .map(|(_, _, _, capability)| *capability)
 }
 
+pub(crate) fn unknown_command<'a>(typed: &'a str, commands: &[SlashItem]) -> Option<&'a str> {
+    let line = typed.trim_end();
+    let word = line.strip_prefix('/').filter(|_| !line.contains('\n'))?.split(' ').next()?;
+    (!word.is_empty()
+        && word.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+        && builtin(word).is_none()
+        && !commands.iter().any(|item| item.value == word)
+        && !Path::new("/").join(word).exists())
+    .then_some(word)
+}
+
 pub(crate) fn runtime_contract_capability(name: &str) -> Option<Capability> {
     match builtin(name).flatten()? {
         capability @ (Capability::DurableAdmissionV1 | Capability::AuthDispatchPolicyV1) => Some(capability),

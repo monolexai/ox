@@ -3,6 +3,7 @@ use crate::terminal_source::{RuntimeManageAct, RuntimeManageList, RuntimeManageR
 
 const NOTICE_ROWS: usize = 3;
 const ACTION_ROWS: usize = 3;
+const SETUP_FIRST_ACTION: usize = 6;
 const TEXT_BYTES: usize = 4096;
 const NOTICE_BYTES: usize = 1024;
 const BORDERS: usize = 0;
@@ -89,7 +90,9 @@ impl Overlay {
         if list.review.is_none() && !list.busy { self.runtime_review = None; }
         if self.runtimes.as_ref() == Some(&list) { return false; }
         let reading = !self.new_runtime_setup() && self.review().is_some_and(|review| review.state.is_empty());
-        let selected = self.items.get(self.index).map(|item| item.value.clone());
+        let selected = if self.new_runtime_setup() && self.review().is_none() && list.review.is_some() {
+            Some("back".to_owned())
+        } else { self.items.get(self.index).map(|item| item.value.clone()) };
         let shown = self.runtime_detail.clone();
         self.runtimes = Some(list);
         self.rebuild_runtimes();
@@ -109,11 +112,19 @@ impl Overlay {
         self.kind == Kind::Runtimes && self.runtimes.as_ref().is_some_and(|list| list.busy)
     }
 
+    pub(crate) fn runtime_entry_at(&mut self, row: Option<usize>) {
+        if self.runtime_detail.is_none() {
+            self.setup_origin = row.filter(|&y| (SETUP_FIRST_ACTION..SETUP_FIRST_ACTION + ACTION_ROWS).contains(&y))
+                .map(|y| (y + 1, 0));
+        }
+    }
+
     pub(crate) fn runtimes_review(&mut self, runtime: String, installer: String) {
         self.runtime_review = Some((runtime, installer));
         self.runtime_scroll = 0;
         self.index = 0;
         self.rebuild_runtimes();
+        if self.new_runtime_setup() && self.review().is_some() { self.select_value("back"); }
     }
 
     fn review(&self) -> Option<&crate::terminal_source::RuntimeManageReview> {
@@ -227,6 +238,31 @@ impl Overlay {
         std::cell::Ref::map(self.runtime_wrap.borrow(), |kept| &kept.1)
     }
 
+    fn setup_action_row(&self, height: usize) -> usize {
+        if self.review().is_some() {
+            self.setup_origin.map_or(SETUP_FIRST_ACTION, |(row, _)| row).min(height.saturating_sub(4))
+        } else {
+            let available = height.saturating_sub(self.items.len().clamp(1, ACTION_ROWS) + 1);
+            self.setup_origin.map_or(SETUP_FIRST_ACTION, |(row, index)| row.saturating_sub(index)).min(available)
+        }
+    }
+
+    fn setup_runtime_actions(&self, view: &mut OverlayView, width: usize, height: usize, actions: usize) {
+        let first = self.setup_action_row(height);
+        let tail = view.lines.split_off(first.min(view.lines.len()));
+        view.lines.resize(first, String::new());
+        if self.review().is_some() {
+            view.lines.push(truncate_cells("Review before installing", width));
+            if actions < 2 { view.lines.push(String::new()); }
+        }
+        let room = height.saturating_sub(view.lines.len() + 1).min(actions);
+        self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, room);
+        if !tail.is_empty() && view.lines.len() + tail.len() + 1 < height {
+            view.lines.push(String::new());
+        }
+        view.lines.extend(tail);
+    }
+
     pub(super) fn runtimes_view(&self, width: usize, height: usize) -> OverlayView {
         if self.review().is_some() { return self.runtimes_review_view(width, height); }
         let mut view = OverlayView::default();
@@ -289,6 +325,8 @@ impl Overlay {
         if list_room > 0 && self.items.is_empty() {
             view.lines.push(truncate_cells(if row.is_some() { "  Nothing to do here" }
                 else if list.busy { "  Reading…" } else { "  No runtimes" }, width));
+        } else if self.new_runtime_setup() && row.is_some() && height >= 7 {
+            self.setup_runtime_actions(&mut view, width, height, list_room);
         } else if list_room > 0 {
             self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, list_room);
         }
@@ -328,6 +366,12 @@ impl Overlay {
             .take(NOTICE_ROWS.min(height.saturating_sub(title_rows + 3))).collect();
         let mut text = Vec::new();
         if !review.reason.is_empty() { text.extend(crate::paint::wrap_words(&review.reason, width)); }
+        let full_height = height + 2 * usize::from(bordered);
+        let anchored = self.new_runtime_setup() && full_height >= 7;
+        let first = self.setup_action_row(full_height);
+        let above = first.saturating_sub(view.lines.len());
+        let below = full_height.saturating_sub(first + 4);
+        let mut summary = 0;
         let label_width = review.rows.iter().map(|(label, _)| crate::paint::cells(label)).max().unwrap_or(0).min(width / 3);
         for (label, value) in &review.rows {
             let prefix = label_width + 2;
@@ -343,6 +387,7 @@ impl Overlay {
                     text.push(format!("{label}{line}"));
                 }
             }
+            if text.len() <= above { summary = text.len(); }
         }
         for note in &review.notes { text.extend(crate::paint::wrap_words(note, width)); }
         if let Some(source) = &review.source_url {
@@ -351,19 +396,31 @@ impl Overlay {
             }
         }
         let actions = self.items.len().min(height.saturating_sub(title_rows + 1));
-        let room = height.saturating_sub(title_rows + 1 + actions + notice.len());
+        let room = if anchored {
+            text.extend(notice.iter().cloned());
+            if below > above {
+                view.lines.extend(text.drain(..summary));
+                self.setup_runtime_actions(&mut view, width, full_height, actions);
+                if text.len() < below { view.lines.push(String::new()); }
+                full_height.saturating_sub(view.lines.len() + 1)
+            } else { above }
+        } else { height.saturating_sub(title_rows + 1 + actions + notice.len()) };
         let more = text.len() > room;
-        let held = room.saturating_sub(usize::from(more));
+        let held = room.saturating_sub(usize::from(more && (!anchored || below > above || below == 0)));
         let last = text.len().saturating_sub(held);
         self.runtime_text.set((last, held.max(1)));
         let at = self.runtime_scroll.min(last);
         view.lines.extend(text.iter().skip(at).take(held).map(|line| truncate_cells(line, width)));
-        if more && room > 0 { view.lines.push(truncate_cells(&format!("({}/{})", if held == 0 { 0 } else { at + 1 }, text.len()), width)); }
-        view.lines.extend(notice);
-        if self.new_runtime_setup() {
-            view.lines.resize(height.saturating_sub(actions + 1) + usize::from(bordered), String::new());
+        if anchored {
+            if below <= above { self.setup_runtime_actions(&mut view, width, full_height, actions); }
+            if more {
+                view.lines.push(truncate_cells(&format!("PgUp / PgDn  {}–{} / {}", at + 1, at + held, text.len()), width));
+            }
+        } else {
+            if more && room > 0 { view.lines.push(truncate_cells(&format!("({}/{})", if held == 0 { 0 } else { at + 1 }, text.len()), width)); }
+            view.lines.extend(notice);
+            self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, actions);
         }
-        self.push_list_items(&mut view.lines, &mut view.items, &mut view.header_rows, &mut view.col_width, width, actions);
         if self.new_runtime_setup() {
             let action = match self.selected_value().as_str() {
                 "back" => "back",
@@ -374,7 +431,7 @@ impl Overlay {
             let mut tools = Vec::new();
             if actions > 1 { tools.extend([(KeyCode::Up, "↑"), (KeyCode::Down, "↓")]); }
             if more { tools.extend([(KeyCode::PageUp, "PgUp"), (KeyCode::PageDown, "PgDn")]); }
-            view.setup_bar(width, height + 2 * usize::from(bordered), action, "back", &tools);
+            view.setup_bar(width, full_height, action, "back", &tools);
             return view;
         }
         let hint = if more { "Enter select · PgUp/PgDn more · Esc back" } else { "Enter select · Esc back" };

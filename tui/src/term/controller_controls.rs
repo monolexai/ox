@@ -77,11 +77,11 @@ enum Ask { Panel, Line(String), Setting(Role) }
 
 struct Wanted { ask: Ask, origin: Option<Draft>, until: Option<Instant> }
 
-struct Next { control: Control, invocation: Invocation, chosen: Option<String>, origin: Option<Draft>, after: Option<u64> }
+struct Next { control: Control, invocation: Invocation, chosen: Option<String>, origin: Option<Draft>, after: Option<u64>, open_effort: bool }
 
 struct Pending { id: u64, invocation: Invocation, title: String, chosen: Option<String>, role: Role,
     origin: Option<Draft>, at: Instant, unknown: bool, given_up: bool, declined: bool,
-    selection: crate::sidebar::SessionId, selector: String }
+    selection: crate::sidebar::SessionId, selector: String, open_effort: bool }
 pub(super) struct ReviewedCancel {
     pub target: canonical::CancelTarget,
     pub options_revision: String,
@@ -343,7 +343,7 @@ fn named_control(catalog: &Catalog, line: &str) -> Option<(Control, Invocation)>
 }
 impl super::bound_controller::Bound {
     fn dispatch_control(&mut self, next: Next) -> Result<(), (String, Option<Draft>)> {
-        let Next { control, invocation, chosen, origin, .. } = next;
+        let Next { control, invocation, chosen, origin, open_effort, .. } = next;
         let Some(id) = self.commands.next.checked_add(1) else {
             return Err(("Control sequence exhausted; reopen this Chat".into(), origin));
         };
@@ -356,7 +356,7 @@ impl super::bound_controller::Bound {
         let selector = self.link.as_ref().and_then(|link| link.control_selector()).map_or_else(|| selection.selector(), str::to_owned);
         self.commands.next = id;
         self.commands.native.pending.insert(id, Pending { id, invocation, title: control.title, chosen, role: control.role,
-            origin, at: Instant::now(), unknown: false, given_up: false, declined: false, selection, selector });
+            origin, at: Instant::now(), unknown: false, given_up: false, declined: false, selection, selector, open_effort });
         Ok(())
     }
 
@@ -377,7 +377,7 @@ impl super::bound_controller::Bound {
             match state.catalog.as_ref().and_then(|catalog| named_control(catalog, &line)) {
                 Some((control, invocation)) => {
                     let chosen = chosen(&control, &invocation.argument);
-                    state.wait_for(Next { control, invocation, chosen, origin, after });
+                    state.wait_for(Next { control, invocation, chosen, origin, after, open_effort: false });
                 },
                 None => others.push((line, origin)),
             }
@@ -917,6 +917,7 @@ impl UiLoop {
 
     fn finish_native_controls(&mut self, id: u64, selector: &str, native_selector: &str,
         result: Result<Option<Catalog>, String>) {
+        let model_unknown = self.model_unknown();
         let Some(bound) = self.bound.as_mut().filter(|bound| !bound.stored
             && bound.link.as_ref().is_some_and(|link| link.has_controls() && link.control_selector() == Some(selector))
             && bound.commands.native.asked.is_some_and(|(asked, _)| asked == id)) else { return };
@@ -930,7 +931,9 @@ impl UiLoop {
         });
         let listed = matches!(result, Ok(Some(_)));
         let stands = listed && state.canonical.is_some() && state.modal.is_none() && state.wanted.is_none();
-        state.refresh = Some(Instant::now() + if stands { DISCOVERY_STANDS }
+        state.refresh = Some(Instant::now() + if listed && model_unknown {
+            if state.since.is_some_and(|since| since.elapsed() < LIST_WITHIN) { LIST_AGAIN } else { LIST_WITHIN }
+        } else if stands { DISCOVERY_STANDS }
             else if !listed && state.wanted.is_some() { LIST_AGAIN } else { Duration::from_secs(15) });
         let available = match result {
             Ok(Some(catalog)) => { state.catalog = Some(catalog); state.unavailable = None; true },
@@ -1107,11 +1110,12 @@ impl UiLoop {
         let Some(state)=self.bound.as_ref().map(|b|&b.commands.native) else{return};
         let Some(form)=state.settings.as_ref() else{return};
         let help=state.catalog.as_ref().and_then(|c|c.control(form.id())).map(|c|state.help(c)).unwrap_or_default();
-        let mut items:Vec<_>=["Model","Effort","Speed"].into_iter().enumerate().map(|(axis,label)|Item{
+        let mut items:Vec<_>=["Model","Effort","Speed"].into_iter().enumerate()
+            .filter(|(axis,_)| *axis == 0 || form.values(*axis).iter().any(Option::is_some)).map(|(axis,label)|Item{
             value:format!("{SETTINGS_FIELD}{axis}"),label:label.into(),description:form.current(axis),help:help.clone(),..Default::default()
         }).collect();
         if form.invocation().is_some(){items.push(Item{value:format!("{SETTINGS_APPLY}{}",form.token(3,None)),label:"Apply settings".into(),
-            description:"Apply this exact native combination".into(),help,..Default::default()});}
+            description:form.label(),help,..Default::default()});}
         self.overlay=Some(Overlay::value_menu("Model settings",items));self.palette=None;self.dirty=true;
     }
 
@@ -1119,11 +1123,16 @@ impl UiLoop {
         if axis>2{return;}
         let Some(state)=self.bound.as_ref().map(|b|&b.commands.native) else{return};
         let Some(form)=state.settings.as_ref() else{return};
-        let items=form.values(axis).into_iter().map(|value|Item{
-            value:format!("{SETTINGS_PICK}{}",form.token(axis,value.clone())),label:value.unwrap_or_else(||"Not supported".into()),..Default::default()
+        let mut selected = None;
+        let items=form.values(axis).into_iter().map(|value| {
+            let token = format!("{SETTINGS_PICK}{}",form.token(axis,value.clone()));
+            if value.as_deref() == Some(form.current(axis).as_str()) { selected = Some(token.clone()); }
+            Item { value:token,label:value.unwrap_or_else(||"Model default".into()),..Default::default() }
         }).collect::<Vec<_>>();
         if items.is_empty(){self.transcript.show_status("Choose the preceding setting first");self.dirty=true;return;}
-        self.overlay=Some(Overlay::value_menu(["Model","Effort","Speed"][axis],items));self.dirty=true;
+        let mut menu=Overlay::value_menu(&format!("{} · {}",form.current(0),["Model","Effort","Speed"][axis]),items);
+        if let Some(current)=selected { menu.select_value(&current); }
+        self.overlay=Some(menu);self.dirty=true;
     }
 
     pub(super) fn native_control_token(&mut self, token: &str) -> bool {
@@ -1300,6 +1309,10 @@ impl UiLoop {
     }
 
     fn send_native_control(&mut self, invocation: Invocation, origin: Option<Draft>) {
+        self.send_control_then(invocation, origin, false);
+    }
+
+    fn send_control_then(&mut self, invocation: Invocation, origin: Option<Draft>, open_effort: bool) {
         let Some(bound) = self.bound.as_mut().filter(|bound| !bound.stored
             && bound.link.as_ref().is_some_and(|link| link.has_controls())) else {
             show_control_error(&mut self.transcript,"Reconnect this exact session before changing native controls"); self.dirty = true; return;
@@ -1332,7 +1345,7 @@ impl UiLoop {
             let before = if after.is_some() { "message" } else { "change" };
             self.transcript.show_status(&format!("{} · after the {before} before it", said.as_deref().unwrap_or(&control.title)));
         }
-        let next = Next { control, invocation, chosen: said.clone(), origin, after };
+        let next = Next { control, invocation, chosen: said.clone(), origin, after, open_effort };
         if waits { return state.wait_for(next); }
         match bound.dispatch_control(next) {
             Ok(()) => self.transcript.show_status(&said.map_or_else(|| "Applying native control…".into(), |chosen| format!("{chosen}…"))),
@@ -1367,11 +1380,20 @@ impl UiLoop {
             }
             return;
         }
+        let open_effort = pending.open_effort && !pending.declined
+            && matches!(&result, Ok(receipt) if receipt.status == Status::Success)
+            && association.is_none_or(|proof| state.sdk.current() == Some(proof));
         let failed = match &result {
             Ok(receipt) if receipt.status != Status::Success => Some(receipt.text.clone()),
             Err(ChatCommandFailure::Refused(reason)) => Some(reason.clone()),
             _ => None,
         }.filter(|_| !pending.declined && !matches!(pending.role, Role::Command | Role::Fork));
+        if let Some(reason) = &failed {
+            if matches!(pending.role, Role::Model | Role::Reasoning) && self.overlay.is_none() && self.native.is_none()
+                && (reason.contains('\n') || crate::paint::cells(reason) > self.view.main_width()) {
+                self.overlay = Some(info_overlay(&pending.title, reason));
+            }
+        }
         match result {
             Ok(receipt) => {
                 if receipt.status == Status::Success {
@@ -1409,6 +1431,9 @@ impl UiLoop {
             },
         }
         if let Some(reason) = failed { self.return_queued(&reason); }
+        if open_effort && self.overlay.is_none() && self.native.is_none() {
+            self.want(Ask::Setting(Role::Reasoning), None);
+        }
         self.dirty = true;
     }
 
@@ -1435,7 +1460,11 @@ impl UiLoop {
         let Some(state) = self.bound.as_ref().map(|bound| &bound.commands.native) else { return false };
         if let Some(control) = state.combined().filter(|_| matches!(role, Role::Model | Role::Reasoning)).cloned() {
             if self.open_native_form(&control, origin) {
-                if role == Role::Model { self.show_tuple_models(); } else { self.show_native_settings(); }
+                if role == Role::Model { self.show_tuple_models(); }
+                else if self.bound.as_ref().and_then(|bound| bound.commands.native.settings.as_ref())
+                    .is_some_and(|form| form.values(1).iter().any(Option::is_some)) {
+                    self.native_settings_field(1);
+                } else { self.show_native_settings(); }
             }
             return true;
         }

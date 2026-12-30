@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = "monolex.sdk-output-preview.v2";
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
-const MAX_ROWS: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,11 +226,6 @@ impl State {
             rows.extend(crate::paint::wrap_cols(&label, width));
             for line in text.lines() {
                 rows.extend(crate::paint::wrap_cols(&line.replace('\t', "    "), width));
-                if rows.len() >= MAX_ROWS {
-                    rows.truncate(MAX_ROWS);
-                    rows.extend(crate::paint::wrap_cols("SDK preview clipped", width));
-                    return Some(rows);
-                }
             }
         }
         Some(rows)

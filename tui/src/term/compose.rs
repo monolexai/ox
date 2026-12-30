@@ -10,6 +10,7 @@ pub(super) enum ContentView<'a> {
     #[cfg(feature = "work-model")]
     WorkModel(&'a super::work_model_design::Canvas),
     Document(&'a [String]),
+    Wrapped(&'a super::frame::Document),
     Conversation(&'a Transcript, u64),
     TurnPreview(&'a Transcript),
     Native(&'a crate::native_surface::SurfaceFrame),
@@ -43,6 +44,12 @@ pub(super) fn content_window(content: ContentView<'_>, capacity: usize, width: u
             *scroll = (*scroll).min(max);
             let start = max.saturating_sub(*scroll);
             (start, rows.iter().skip(start).take(capacity).cloned().collect())
+        }
+        ContentView::Wrapped(document) => {
+            let max = document.rows().saturating_sub(capacity);
+            *scroll = (*scroll).min(max);
+            let start = max - *scroll;
+            (start, document.window(start, capacity))
         }
         ContentView::Conversation(transcript, _) | ContentView::TurnPreview(transcript) => {
             let max = transcript.row_total(width).saturating_sub(capacity);
@@ -186,7 +193,7 @@ pub(super) fn content_caret(content: ContentView<'_>, capacity: usize, width: us
         ContentView::Native(frame) => frame.cursor
             .map(|(x, y)| (usize::from(y), usize::from(x)))
             .filter(|(y, x)| *y < capacity.min(usize::from(frame.height)).min(frame.rows.len()) && *x < width.min(usize::from(frame.cols))),
-        ContentView::Conversation(..) | ContentView::TurnPreview(..) | ContentView::Document(_) => None,
+        ContentView::Conversation(..) | ContentView::TurnPreview(..) | ContentView::Document(_) | ContentView::Wrapped(_) => None,
     }
 }
 
@@ -205,7 +212,7 @@ pub(super) fn compose_paint_content(
     match content {
         ContentView::Native(native) => with_tty_scrollbar(frame, view, native, scrollbar),
         ContentView::Conversation(..) | ContentView::TurnPreview(..) => with_scrollbar(frame, view, scrollbar),
-        ContentView::Document(_) => with_scrollbar(frame, view, "hidden"),
+        ContentView::Document(_) | ContentView::Wrapped(_) => with_scrollbar(frame, view, "hidden"),
         #[cfg(feature = "work-model")]
         ContentView::WorkModel(_) => with_scrollbar(frame, view, "hidden"),
     }
@@ -251,7 +258,7 @@ pub(super) struct FooterChrome {
     pub placeholder: Option<String>,
     pub cwd: Option<String>,
     pub status: Option<crate::statusline::Snapshot>,
-    pub selection: Option<String>,
+    pub selection: Option<(String, Option<usize>)>,
     pub delivery_notice:Option<String>,
     pub shown: Option<String>,
     pub draft_empty: bool,
@@ -424,7 +431,7 @@ fn footer_projection(
     let live = if runtime_row { None } else { transcript.live_marker(inner) };
     let (left, left_yields) = if let Some(hint) = chrome.hint.as_ref() {
         (truncate_cells(hint, inner), false)
-    } else if let Some(selection)=chrome.selection.as_ref().filter(|_|!chrome.tty) {
+    } else if let Some((selection,_))=chrome.selection.as_ref().filter(|_|!chrome.tty) {
         (truncate_cells(selection,inner),false)
     } else if let Some(marker) = live {
         (truncate_cells(&marker, inner), false)
@@ -750,6 +757,13 @@ impl OverlayHits {
         self.items.iter().find(|(at, _)| *at == row).map(|(_, item)| *item)
     }
 
+    pub(super) fn setup_row(&self, value: &str) -> Option<usize> {
+        self.browser.iter().find_map(|hit| match &hit.target {
+            crate::selector::browser::BrowserTarget::Row(id) if id == value => Some(hit.rect.y),
+            _ => None,
+        })
+    }
+
     pub(super) fn browser_at(&self, col: usize, row: usize) -> Option<&crate::selector::browser::BrowserTarget> {
         self.browser.iter().rev().find(|hit| hit.rect.contains(col, row)).map(|hit| &hit.target)
     }
@@ -969,6 +983,8 @@ fn compose_content(
     let WorkRectangle { view: work, overlay: overlay_view } =
         work_rectangle(transcript, input, cursor, overlay, palette, max_visible, width, height, chrome);
     let body = height.saturating_sub(work.height);
+    let mut covered_scroll = 0;
+    let scroll = if overlay.is_some_and(Overlay::new_flow) { &mut covered_scroll } else { scroll };
     let (body_transcript, rows_content) = match content {
         Some(ContentView::Conversation(conversation, _)|ContentView::TurnPreview(conversation)) => (Some(conversation), None),
         Some(other) => (None, Some(other)),
@@ -989,6 +1005,7 @@ fn compose_content(
     });
     let row_count = if let Some(tail) = &cold_tail { tail.len() } else { match (rows_content, body_transcript) {
         (Some(ContentView::Document(rows)), _) => rows.len(),
+        (Some(ContentView::Wrapped(document)), _) => document.rows(),
         (Some(ContentView::Native(frame)), _) => frame.rows.len(),
         (_, Some(body)) => body.row_total(width),
         (_, None) => 0,
@@ -1015,6 +1032,9 @@ fn compose_content(
         };
         for (index, row) in rows.iter().enumerate() {
             frame[index] = truncate_cells(row, width);
+            if let ContentView::Wrapped(document) = content {
+                soft_wraps[index] = index + 1 < rows.len() && document.continues(start + index);
+            }
         }
         if let ContentView::Native(native) = content {
             for (index, soft) in native.soft_wraps.iter().take(rows.len()).enumerate() {

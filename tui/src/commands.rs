@@ -979,13 +979,7 @@ pub fn handle_input(
                 ModelTextDecision::Set{provider,model_id}=>
                     return Ok(if set_model(client,transcript,&provider,&model_id,None)? {Action::Done} else {Action::KeepDraft}),
                 ModelTextDecision::SetAndThinking{provider,model_id,level}=>{
-                let said=format!("Model: {} {level}",crate::paint::short_model(&model_id));
-                let id=client.send(Intent::SetModelAndThinking{provider,model_id,level})?;
-                let response=wait_response(client,transcript,&id)?;transcript.apply_response(&response);
-                if response["success"]!=true {return Ok(Action::KeepDraft);}
-                if response["data"]["pending"]!=true {transcript.show_status(&said);}
-                refresh_levels(client)?;
-                return Ok(Action::Done);
+                    return Ok(if set_model_and_effort(client,transcript,provider,model_id,level)? {Action::Done} else {Action::KeepDraft});
                 },
                 ModelTextDecision::Refuse(message)=>{
                     transcript.show_error(&message);
@@ -1505,6 +1499,24 @@ pub(crate) fn chosen_at_start(
     })
 }
 
+pub(crate) fn set_model_and_effort(
+    client: &mut RuntimeClient,
+    transcript: &mut Transcript,
+    provider: String,
+    model_id: String,
+    level: String,
+) -> Result<bool, String> {
+    let picked = format!("{} · {level}", crate::paint::short_model(&model_id));
+    let id = client.send(Intent::SetModelAndThinking { provider, model_id, level })?;
+    let response = wait_response(client, transcript, &id)?;
+    transcript.apply_response(&response);
+    if response["success"] != true { return Ok(false); }
+    let when = if response["data"]["pending"] == true { "After reply" } else { "Model" };
+    transcript.show_status(&format!("{when}: {picked}"));
+    refresh_levels(client)?;
+    Ok(true)
+}
+
 fn set_model(
     client: &mut RuntimeClient,
     transcript: &mut Transcript,
@@ -1554,7 +1566,11 @@ pub fn confirm_pick(
         }
         crate::selector::Kind::Model => {
             let (provider, model_id) = split_model(value);
-            set_model(client,transcript,provider,model_id,Some(persist))?;
+            if !persist && transcript.model_levels.get(value).is_some_and(|levels| levels.contains(&transcript.thinking)) {
+                set_model_and_effort(client, transcript, provider.into(), model_id.into(), transcript.thinking.clone())?;
+            } else {
+                set_model(client,transcript,provider,model_id,Some(persist))?;
+            }
             Ok(PickOutcome::None)
         }
         crate::selector::Kind::Tree | crate::selector::Kind::Fork { .. } => {

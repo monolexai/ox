@@ -37,7 +37,7 @@ impl Rail {
     }
     pub fn prepare(&mut self, frame: &mut PaintFrame, transcript: &Transcript, content: Option<ContentView<'_>>) {
         let source = match content {
-            Some(ContentView::Native(_) | ContentView::Document(_)) => None,
+            Some(ContentView::Native(_) | ContentView::Document(_) | ContentView::Wrapped(_)) => None,
             _ => {
                 let text = match content { Some(ContentView::Conversation(t,_) | ContentView::TurnPreview(t)) => t, _ => transcript };
                 let geometry = frame.geometry();

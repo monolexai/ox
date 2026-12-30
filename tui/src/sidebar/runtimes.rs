@@ -57,10 +57,14 @@ impl Runtimes {
         self.by_id(id).is_some()
     }
 
+    pub(crate) fn current<'a>(&self, id: &'a str) -> &'a str {
+        if id == "ox" && self.knows("oxv1") { "oxv1" } else { id }
+    }
+
     pub(crate) fn named(&self, word: &str) -> Option<&RuntimeDisplay> {
         let word = word.trim();
         let lowered = word.to_ascii_lowercase();
-        self.by_id(&lowered)
+        self.by_id(self.current(&lowered))
             .or_else(|| self.all().find(|runtime| runtime.label.eq_ignore_ascii_case(word)))
             .or_else(|| self.all().find(|runtime| runtime.aliases.iter().any(|alias| *alias == lowered)))
     }

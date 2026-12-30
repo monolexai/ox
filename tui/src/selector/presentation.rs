@@ -386,7 +386,6 @@ pub(crate) fn paint_label(
 impl Overlay {
     pub(crate) fn painted_view(&self, width: usize, height: usize) -> OverlayView {
         let setup = self.new_flow();
-        let height = if setup { height - height.saturating_sub(8) / 3 } else { height };
         let mut view = self.paint_content(width, height);
         if setup {
             self.setup_rows(&mut view, width);

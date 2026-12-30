@@ -345,6 +345,50 @@ fn should_render_link_destination(dest_url: &str) -> bool {
     !is_local_path_like_link(dest_url)
 }
 
+fn is_hangul(ch: char) -> bool {
+    matches!(ch, '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' | '\u{ac00}'..='\u{d7a3}')
+}
+
+fn korean_words(line: &str) -> Box<dyn Iterator<Item = textwrap::core::Word<'_>> + '_> {
+    let mut words: Vec<Range<usize>> = Vec::new();
+    let mut start = 0;
+    for word in textwrap::WordSeparator::UnicodeBreakProperties.find_words(line) {
+        let end = start + word.word.len() + word.whitespace.len();
+        let joined = line[..start]
+            .chars()
+            .next_back()
+            .zip(line[start..].chars().next())
+            .is_some_and(|(left, right)| {
+                left.is_alphanumeric()
+                    && right.is_alphanumeric()
+                    && (is_hangul(left) || is_hangul(right))
+            });
+        match words.last_mut() {
+            Some(last) if joined => last.end = end,
+            _ => words.push(start..end),
+        }
+        start = end;
+    }
+    Box::new(
+        words
+            .into_iter()
+            .map(|range| textwrap::core::Word::from(&line[range])),
+    )
+}
+
+fn cell_wrap_options(line: &Line<'_>, width: usize) -> RtOptions<'static> {
+    let options = RtOptions::new(width.max(1));
+    if line
+        .spans
+        .iter()
+        .any(|span| span.content.chars().any(is_hangul))
+    {
+        options.word_separator(textwrap::WordSeparator::Custom(korean_words))
+    } else {
+        options
+    }
+}
+
 struct Writer<'a, 'policy, I>
 where
     I: Iterator<Item = (Event<'a>, Range<usize>)>,
@@ -1752,7 +1796,7 @@ where
         let mut wrapped = Vec::new();
         for source_line in &cell.lines {
             let rendered =
-                word_wrap_line(&source_line.line, RtOptions::new(width.max(  1)))
+                word_wrap_line(&source_line.line, cell_wrap_options(&source_line.line, width))
                     .into_iter()
                     .map(|line| line_to_static(&line))
                     .collect::<Vec<_>>();

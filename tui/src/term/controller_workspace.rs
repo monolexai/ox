@@ -789,7 +789,7 @@ impl UiLoop {
                 self.workspace_sources.focus_result = None;
                 if self.workspace_sources.conversations.is_none() {
                     self.workspace_sources.conversations = self.workspace_sources.provider.as_ref()
-                        .and_then(|provider| provider.project_conversations());
+                        .and_then(|provider| provider.project_conversations(self.open_conversations()));
                 }
                 let message = if self.workspace_sources.conversations.is_some() { "Reading conversations…" }
                     else { "Conversations are unavailable." };
@@ -898,11 +898,28 @@ impl UiLoop {
             panel.set_sources(&mut self.sides, catalog, pending);
         }
     }
+    fn open_conversations(&self) -> Vec<(String, bool)> {
+        let Some(panel) = self.sidebar.as_ref() else { return Vec::new() };
+        if !self.workspace_local_roots() { return Vec::new() }
+        panel.tree().sessions.values().filter_map(|row| {
+            let id = &row.id;
+            if crate::sidebar::model::is_terminal(&id.provider) || row.asked.is_some() { return None }
+            let live = panel.live_root(id);
+            if live.is_none() && !self.terminals.runs(id) { return None }
+            let working = live.and_then(|root| root.activity.as_deref())
+                .map_or(row.mark == crate::sidebar::Mark::Working, |state| state == "working");
+            let flavor = canonical_core::source::SourceFlavor::from_canonical_id(&canonical_core::SourceFlavorId::new(&id.flavor))
+                .map_or(id.flavor.as_str(), |known| known.as_str());
+            let selector = format!("{}/{}:{}", id.provider, flavor, id.native_id);
+            Some((selector, working))
+        }).collect()
+    }
+
     fn conversation_tab(&self, row: &crate::workspace_source::Conversation) -> Option<crate::sidebar::SessionId> {
         let provider = self.workspace_sources.provider.as_ref()?;
         if !provider.conversation_here(row.machine_id.as_deref()) { return None }
         let id = crate::sidebar::SessionId::from_selector(&row.session)?;
-        self.terminals.host_pane(&id).map(|_| id)
+        (self.terminals.runs(&id) || self.sidebar.as_ref()?.live_root(&id).is_some()).then_some(id)
     }
 
     pub(super) fn focus_conversation(&mut self, line: usize) {
@@ -910,7 +927,17 @@ impl UiLoop {
         if let Some(id) = self.conversation_tab(row) {
             self.overlay = None;
             self.refocus_sidebar = false;
-            self.bind(id);
+            if let Some((panel, root)) = self.sidebar.as_ref().and_then(|panel| panel.live_root(&id).map(|root| (panel, root))) {
+                let request = panel.open_root(&mut self.transcript, &root.socket);
+                if let Err(error) = self.sidebar_request(request) {
+                    self.transcript.show_warning(&error);
+                }
+            } else {
+                if self.terminals.can_observe_native(&id) {
+                    self.explicit_tty.insert(id.selector());
+                }
+                self.bind(id);
+            }
         } else if let Some(overlay) = self.overlay.as_mut() {
             if row.herdr {
                 self.workspace_sources.focus_result = self.workspace_sources.provider.as_ref().and_then(|p| p.focus_herdr(row));

@@ -98,6 +98,7 @@ enum CommandHit {
     Arm,
     Chord(super::leader::Chord),
     Model,
+    Effort,
 }
 
 struct CommandTargets {
@@ -468,6 +469,7 @@ impl Drop for UiLoop {
 pub(super) const ENTRY_MASTHEAD: &str = "no session open · ⏎ on a sidebar row opens it · New starts one · ctrl+d quit";
 
 const ROW_MENU_TITLE: &str = "session";
+const MENU_SCOPE: &str = "product-menu";
 const GROUP_HISTORY_TITLE: &str = "group history";
 const TTY_MENU_TITLE: &str = "terminal";
 
@@ -891,6 +893,7 @@ fn run_shell(
     let mut ui_extensions = ui_extension_controller::State::default();
     let bin = runtime_bin.unwrap_or(Path::new(""));
     let mut reopen: Option<String> = None;
+    let mut reopen_remote = None;
     let mut recovering_draft = None;
     let mut observe = None;
     loop {
@@ -982,6 +985,9 @@ fn run_shell(
         if let Some(session) = reopen.take() {
             ui.begin_selection(SelectionTarget::Reopen { bin: bin.to_path_buf(), session });
         }
+        if let Some((session, source)) = reopen_remote.take() {
+            ui.bind_stored_with_source(session, source);
+        }
         if let Some(path) = observe.take() {
             ui.begin_selection(SelectionTarget::Observe { path });
         }
@@ -1003,7 +1009,11 @@ fn run_shell(
                     recovering_draft = Some(ui.draft_key());
                     observe = ui.client.socket_path().map(Path::to_path_buf);
                 }
-                reopen = (!session_view && !bin.as_os_str().is_empty()
+                reopen_remote = ui.read_instead.take().filter(|_| ui.client.is_remote());
+                if reopen_remote.is_some() {
+                    ui.history.take_back_window_prompt(&mut ui.input);
+                }
+                reopen = (reopen_remote.is_none() && !session_view && !bin.as_os_str().is_empty()
                     && ui.profile.has(ox_protocol::ui::Capability::HostSessionReopenV1)
                     && uuid::Uuid::parse_str(&ui.profile.session.id).is_ok())
                     .then(|| ui.profile.session.id.clone());
@@ -1031,7 +1041,7 @@ fn run_shell(
                 ui.transcript.clear_busy();
                 ui.transcript.show_error(&if session_view {
                     format!("Runtime disconnected: {error}. Open a session with /resume.")
-                } else if reopen.is_some() {
+                } else if reopen.is_some() || reopen_remote.is_some() {
                     format!("Runtime disconnected: {error}. Reading this session again; Esc stops, and a row or New works now.")
                 } else {
                     format!("Runtime disconnected: {error}. Pick a row in the sidebar, or New to start one.")
@@ -1909,7 +1919,7 @@ impl UiLoop {
             self.report_view();
             self.report_looking();
             if self.workspace_local_roots() {
-                if let Some(error) = self.roots_snapshot.poll() {
+                if let Some(error) = self.roots_snapshot.poll(!self.client.is_unattached() && !self.client.is_remote()) {
                     self.transcript.show_warning(&format!("Root discovery stale: {error}"));
                     self.dirty = true;
                 }
@@ -2430,7 +2440,7 @@ impl UiLoop {
     }
 
     fn footer_chrome(&self) -> compose::FooterChrome {
-        compose::FooterChrome {
+        let mut chrome = compose::FooterChrome {
             command: true,
             folded: self.sidebar.is_some() && self.sidebar_out_of_sight(),
             source: self.workspace_source_label(),
@@ -2454,11 +2464,16 @@ impl UiLoop {
             }),
             cwd: self.bound.as_ref().and_then(|bound| bound.path.clone()),
             status: self.bound_status(),
-            selection: self.model_label(),
+            selection: None,
             delivery_notice:self.delivery_failure_notice().or_else(|| self.shell_notice()),
             shown: self.shown_words(),
             notes: self.note_paint(),
-        }
+        };
+        let width = self.view.main_width();
+        let room = compose::command_room(width, &chrome).saturating_sub(compose::command_offset(width, &chrome));
+        let prefix = if self.transcript.hide_tool_activity { crate::paint::cells("tools hidden · ") } else { 0 };
+        chrome.selection = self.model_label(room.saturating_sub(prefix));
+        chrome
     }
 
     fn capture_command_targets(&mut self, chrome: &compose::FooterChrome) {
@@ -2474,10 +2489,13 @@ impl UiLoop {
                     (range.start < range.end && range.end <= room)
                         .then_some((range.start + offset..range.end + offset, CommandHit::Chord(chord)))
                 }).collect()
-            } else if let Some(selection) = chrome.selection.as_ref().filter(|_| !chrome.tty) {
+            } else if let Some((selection, effort)) = chrome.selection.as_ref().filter(|_| !chrome.tty) {
                 let start = offset + if self.transcript.hide_tool_activity { crate::paint::cells("tools hidden · ") } else { 0 };
-                let end = start + crate::paint::cells(selection).min(room);
-                vec![(start..end, CommandHit::Model)]
+                let end = (start + crate::paint::cells(selection)).min(offset + room);
+                match effort.map(|at| start + at).filter(|at| *at < end) {
+                    Some(at) => vec![(start..at, CommandHit::Model), (at..end, CommandHit::Effort)],
+                    None => vec![(start..end, CommandHit::Model)],
+                }
             } else {
                 (chrome.draft_empty && chrome.selection.is_none())
                     .then(|| compose::hint_face(&chrome.leader, room))
@@ -2504,6 +2522,7 @@ impl UiLoop {
             CommandHit::Arm => { self.leader.arm_from_pointer(Instant::now()); Ok(None) }
             CommandHit::Chord(chord) => { self.leader.cancel(); self.leader_chord(chord) }
             CommandHit::Model => { self.leader.cancel(); self.editor_key(KeyEvent::new(KeyCode::Char('l'), lib_terminal_io::event::KeyModifiers::CONTROL)) }
+            CommandHit::Effort => { self.leader.cancel(); self.native_control_action(&KeyAction::PickThinking); Ok(None) }
         }
     }
 
@@ -4063,7 +4082,14 @@ impl UiLoop {
         if self.composer_pack_key(key) {return Ok(None);}
         if self.card_design_key(key) { return Ok(None); }
         if self.packs_key(key) || self.question_key(key) { return Ok(None); }
+        if key.code == KeyCode::Char('e') && key.modifiers.contains(lib_terminal_io::event::KeyModifiers::CONTROL)
+            && self.pick_model_effort() {
+            return Ok(None);
+        }
         let current = self.overlay.as_mut().expect("active overlay");
+        if current.new_runtime_setup() && current.kind == Kind::Runtimes && matches!(key.code, KeyCode::Enter | KeyCode::F(1)) {
+            current.runtime_entry_at(self.prev_overlay.setup_row(&current.selected_value()));
+        }
         match current.handle(key) {
             OverlayAction::RuntimeSetup(request) => self.runtime_setup_request(request)?,
             OverlayAction::RuntimeSetupSubmitSecret => self.runtime_setup_secret(),
@@ -4482,6 +4508,19 @@ impl UiLoop {
                 self.dirty = true;
             }
             OverlayAction::Confirm { value, persist } => {
+                if current.in_scope("ox-model-effort") {
+                    let parent = current.take_parent();
+                    let selected = parent.as_ref().map(Overlay::selected_value).unwrap_or_default();
+                    if let Some((provider, model)) = selected.split_once('/') {
+                        match crate::commands::set_model_and_effort(&mut self.client, &mut self.transcript, provider.into(), model.into(), value) {
+                            Ok(true) => self.overlay = None,
+                            Ok(false) => self.overlay = parent,
+                            Err(reason) => { self.overlay = parent; self.transcript.show_error(&reason); }
+                        }
+                    } else { self.overlay = parent; }
+                    self.dirty = true;
+                    return Ok(None);
+                }
                 if current.in_scope(workspace_controller::CONVERSATIONS) {
                     if let Ok(line) = value.parse() { self.focus_conversation(line); }
                     return Ok(None);
@@ -6745,6 +6784,7 @@ impl UiLoop {
                     match asked {
                         Err(error) => overlay.runtimes_notice(&error),
                         Ok(()) => {
+                            overlay.open_at(self.prev_overlay.setup_row(&overlay.selected_value()));
                             overlay.runtimes_review(runtime, installer);
                             if let Some(list) = self.terminals.runtime_manage() { overlay.accept_runtimes(list); }
                         },
@@ -6770,7 +6810,12 @@ impl UiLoop {
         if let Some(waiting) = self.bound.as_ref().map(|bound| bound.waiting_messages().len()).filter(|waiting| *waiting > 0) {
             items.push(Item { description: format!("{waiting} on the way"), ..menu_row("Message queue", "/prompt-targets") });
         }
-        if let Some(session) = self.active_session() { items.extend(self.showing_items(&session)); }
+        if let Some(session) = self.active_session() {
+            if self.terminals.continues(&session) {
+                items.push(menu_row("Continue in another harness", "/continue-harness"));
+            }
+            items.extend(self.showing_items(&session));
+        }
         #[cfg(feature = "work-model")]
         if !crate::settings::classic_layout() {
             if let Some(model) = self.work_model_design.as_ref().filter(|_| self.work_model_at_home()) {
@@ -6849,7 +6894,7 @@ impl UiLoop {
         let summary = self.active_session().and_then(|id|self.sidebar.as_ref().map(|panel|panel.session_label(&id)))
             .filter(|name|!name.is_empty()).or_else(||self.workspace_source_label()).unwrap_or_else(||"Current workspace".into());
         let view=crate::selector::browser_adapters::controls(summary,&items);
-        self.overlay = Some(Overlay::menu(&format!("{} menu", crate::hotkeys::product_name()), items).with_browser(view));
+        self.overlay = Some(Overlay::menu(&format!("{} menu", crate::hotkeys::product_name()), items).with_browser(view).scoped_to(MENU_SCOPE));
         self.menu_object = None;
         self.sides.focus(None);
         self.dirty = true;
@@ -6938,6 +6983,11 @@ impl UiLoop {
         if command=="/change-harness" {
             self.native_control_overlay_closed();
             self.change_harness();
+            return Ok(None);
+        }
+        if command=="/continue-harness" {
+            self.native_control_overlay_closed();
+            if let Some(session)=self.active_session() { self.start_continue(session); }
             return Ok(None);
         }
         if self.turn_command(command) {return Ok(None);}
@@ -7130,6 +7180,19 @@ impl UiLoop {
         self.retire_parked_roots();
         self.shutdown_ui_extensions();
         self.device.close(&self.transcript)
+    }
+
+    fn leave(&mut self) -> Option<i32> {
+        let closed = !crate::hotkeys::editorial_shell() && match self.bound.as_ref().map(|bound| bound.stored) {
+            Some(stored) => stored && self.unbind(),
+            None => self.native.is_none() && !self.client.is_unattached() && self.retire_root(),
+        };
+        if !closed {
+            return Some(self.quit());
+        }
+        self.open_sidebar_for_entry();
+        self.transcript.show_status(&format!("Only this conversation is closed. /quit once more closes {}.", crate::hotkeys::product_name()));
+        None
     }
 
     fn selection_admitted(&mut self) -> bool {
@@ -8089,7 +8152,7 @@ impl UiLoop {
                         device,
                         self.view,
                     )? {
-                        KeyAction::Quit => return Ok(Some(self.quit())),
+                        KeyAction::Quit => return Ok(self.leave()),
                         KeyAction::KeepDraft => {
                             if let Some(before) = before_completion {
                                 self.input = before;
@@ -8158,7 +8221,7 @@ impl UiLoop {
                 self.view,
                 self.content_geometry.as_ref().map_or(self.prev_body, |geometry| geometry.capacity).max(1),
             )? {
-                KeyAction::Quit => return Ok(Some(self.quit())),
+                KeyAction::Quit => return Ok(self.leave()),
                 action => self.apply_action(action)?,
             }
             if self.overlay.is_none() {

@@ -969,14 +969,17 @@ impl Overlay {
         let Some(state) = self.runtime_setup.as_ref() else {
             return view;
         };
+        let stable = self.new_runtime_setup() && height >= 10;
+        if stable { push_border(&mut view.lines, &mut view.border_rows, width); }
+        let body = height.saturating_sub(view.lines.len());
         let mut push = |text: &str| view.lines.push(truncate_cells(&safe(text), width));
         if let Some(edit) = &state.edit {
             match edit {
                 Edit::Private(edit) => {
                     for context in [&edit.label, &edit.scope, &edit.hint, &state.catalog.notice]
                         .into_iter()
-                        .filter(|line| !line.is_empty())
-                        .take(height.saturating_sub(2))
+                        .filter(|line| stable || !line.is_empty())
+                        .take(body.saturating_sub(2))
                     {
                         push(context);
                     }
@@ -999,9 +1002,9 @@ impl Overlay {
                 Edit::Public(edit) => {
                     let context_rows = [&edit.label, &edit.scope, &state.catalog.notice]
                         .into_iter()
-                        .filter(|line| !line.is_empty())
-                        .take(height.saturating_sub(2));
-                    let context_count = context_rows.clone().count();
+                        .filter(|line| stable || !line.is_empty())
+                        .take(body.saturating_sub(2));
+                    let context_count = context_rows.clone().count() + usize::from(stable);
                     for context in context_rows {
                         push(context);
                     }
@@ -1132,13 +1135,14 @@ impl Overlay {
                 panel.notice.clone(),
                 state.catalog.notice.clone(),
             ]);
-            let info_budget = height.saturating_sub(7).min(4);
+            let info_budget = body.saturating_sub(7).min(4);
             for row in panel.rows.iter().take(info_budget) {
                 context.push(format!("{}  {}", row.label, row.state));
             }
             if let Some(operation) = &panel.operation {
                 context.push(format!("{}  {}", operation.label, operation.state));
             }
+            if stable && panel.operation.is_none() { context.push(String::new()); }
         } else {
             context.extend([
                 "Runtime setup".into(),
@@ -1148,8 +1152,8 @@ impl Overlay {
         }
         for line in context
             .iter()
-            .filter(|line| !line.is_empty())
-            .take(height.saturating_sub(2))
+            .filter(|line| stable || !line.is_empty())
+            .take(body.saturating_sub(2))
         {
             push(line);
         }

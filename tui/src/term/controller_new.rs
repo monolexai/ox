@@ -746,9 +746,13 @@ impl UiLoop {
             (Page::Effort, Page::Options) => Some("new-efforts"),
             _ => None,
         };
+        let origin = if state.page == Page::Options { None } else { self.prev_overlay.setup_row(value) };
         let parent = if matches!(state.page, Page::Path | Page::ModelId) { self.overlay.take() } else { None };
         self.show_new_session(selected);
-        if let (Some(overlay), Some(parent)) = (&mut self.overlay, parent) { overlay.set_parent(parent); }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.open_at(origin);
+            if let Some(parent) = parent { overlay.set_parent(parent); }
+        }
     }
 
     pub(super) fn finish_new_session_creation(&mut self, error: Option<&str>) {

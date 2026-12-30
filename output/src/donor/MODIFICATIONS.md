@@ -116,3 +116,9 @@ Glyphs: no CodexMono variant has `☐` and only the four Hermes variants have `�
 | Executable source | Donor source | Adaptation |
 |---|---|---|
 | `markdown_render.rs` | — | OX: levels 4 to 6 are bold as well as italic; inline code, a link's address and the brackets around it keep the bold of the text they stand in. Additive: `MarkdownRenderMetadata::headings` records the level of a heading's line, and 3 for a paragraph that is one bold line followed by a blank line or another block, published as `RenderedLine::heading`. |
+
+## 2026-12-29: a table cell keeps a Korean word whole
+
+| Executable source | Donor source | Adaptation |
+|---|---|---|
+| `markdown_render.rs`, `markdown_render/table_key_value.rs` | — | OX: a cell or label that holds Hangul is wrapped at the Unicode breaks without the ones between a Hangul syllable and the letter or digit it touches (`korean_words`), so a word goes to the next row as it does in prose. A word wider than its column is still split. Every other cell wraps as before. |

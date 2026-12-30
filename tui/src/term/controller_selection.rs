@@ -601,7 +601,7 @@ impl RootSnapshot {
     pub(super) fn set_wake(&mut self, wake: crate::terminal_source::Wake) {
         *self.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wake);
     }
-    pub(super) fn poll(&mut self) -> Option<String> {
+    pub(super) fn poll(&mut self, open_here: bool) -> Option<String> {
         let mut error = None;
         if let Ok((result, watched)) = self.results.try_recv() {
             self.pending = false;
@@ -610,18 +610,18 @@ impl RootSnapshot {
                 Ok(listing) => self.latest = listing.roots,
                 Err(message) => error = Some(message),
             }
-            self.next = self.next.min(Instant::now() + self.cadence());
         }
+        self.next = self.next.min(Instant::now() + self.cadence(open_here));
         if self.moved.swap(false, std::sync::atomic::Ordering::AcqRel) { self.owed = true; }
         if !self.pending && (self.owed || Instant::now() >= self.next) {
             self.pending = self.requests.try_send(()).is_ok();
             if self.pending { self.owed = false; }
-            self.next = Instant::now() + self.cadence();
+            self.next = Instant::now() + self.cadence(open_here);
         }
         error
     }
-    fn cadence(&self) -> Duration {
-        if self.latest.is_empty() && self.watched { ROOTS_QUIET } else { ROOTS_LIVE }
+    fn cadence(&self, open_here: bool) -> Duration {
+        if self.latest.is_empty() && self.watched && !open_here { ROOTS_QUIET } else { ROOTS_LIVE }
     }
     pub(super) fn rows(&self) -> Vec<crate::live::LiveRoot> {
         self.latest.clone()

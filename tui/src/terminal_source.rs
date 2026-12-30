@@ -988,6 +988,8 @@ pub trait TerminalSource: Send {
 
     fn resume_review_changed(&mut self, _session: &SessionId) -> bool { false }
 
+    fn resume_unavailable(&mut self, _session: &SessionId) -> bool { false }
+
     fn begin_reviewed_resume(&mut self, session: &SessionId, _review: &str, _choice: &str, cols: u16, rows: u16)
         -> Result<(), String> { self.begin_resume(session, cols, rows) }
 

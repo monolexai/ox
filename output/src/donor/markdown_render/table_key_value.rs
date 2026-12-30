@@ -2,12 +2,12 @@ use super::TABLE_BODY_SEPARATOR_CHAR;
 use super::TableCell;
 use super::TableColumnKind;
 use super::TableColumnMetrics;
+use super::cell_wrap_options;
 use crate::render::line_utils::line_to_static;
 use crate::render::line_utils::push_owned_lines;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::remap_wrapped_line;
 use crate::width::display_width;
-use crate::wrapping::RtOptions;
 use crate::wrapping::word_wrap_line;
 use ratatui::style::Style;
 use ratatui::text::Line;
@@ -186,7 +186,7 @@ fn render_stacked_field(
     let label = Line::from(Span::styled(header.plain_text(), label_style));
     let mut wrapped_labels = Vec::new();
     push_owned_lines(
-        &word_wrap_line(&label, RtOptions::new(label_width)),
+        &word_wrap_line(&label, cell_wrap_options(&label, label_width)),
         &mut wrapped_labels,
     );
     for label_line in wrapped_labels {
@@ -234,7 +234,7 @@ fn wrap_cell(cell: &TableCell, width: usize) -> Vec<HyperlinkLine> {
 
     let mut wrapped = Vec::new();
     for source_line in &cell.lines {
-        let rendered = word_wrap_line(&source_line.line, RtOptions::new(width.max(1)))
+        let rendered = word_wrap_line(&source_line.line, cell_wrap_options(&source_line.line, width))
             .into_iter()
             .map(|line| line_to_static(&line))
             .collect::<Vec<_>>();

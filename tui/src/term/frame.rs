@@ -80,18 +80,76 @@ pub enum Press {
     Gone,
 }
 
+#[derive(Default)]
+pub(super) struct Document {
+    lines: Vec<String>,
+    ends: Vec<usize>,
+    width: usize,
+}
+
+impl Document {
+    pub(super) fn rows(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    fn line_at(&self, row: usize) -> usize {
+        self.ends.partition_point(|&end| end <= row)
+    }
+
+    fn start(&self, line: usize) -> usize {
+        if line == 0 { 0 } else { self.ends[line - 1] }
+    }
+
+    fn layout(&mut self, width: usize, scroll: &mut usize) {
+        let anchor = if *scroll > 0 && *scroll < self.rows() {
+            let row = self.rows() - *scroll - 1;
+            let line = self.line_at(row);
+            Some((line, (row - self.start(line)) * self.width))
+        } else { None };
+        if width != self.width {
+            self.ends.clear();
+            self.width = width;
+        }
+        let mut total = self.rows();
+        for line in &self.lines[self.ends.len()..] {
+            total += if line.is_ascii() && line.len() <= width {
+                1
+            } else {
+                crate::paint::wrap_rows(line, width).len()
+            };
+            self.ends.push(total);
+        }
+        if let Some((line, column)) = anchor {
+            let end = (self.start(line) + column / width.max(1) + 1).min(self.ends[line]);
+            *scroll = total - end;
+        }
+    }
+
+    pub(super) fn window(&self, start: usize, count: usize) -> Vec<String> {
+        let first = self.line_at(start);
+        self.lines[first..].iter()
+            .flat_map(|line| crate::paint::wrap_cols(line, self.width))
+            .skip(start - self.start(first))
+            .take(count)
+            .collect()
+    }
+
+    pub(super) fn continues(&self, row: usize) -> bool {
+        self.ends.binary_search(&(row + 1)).is_err()
+    }
+}
+
 pub struct Frame {
     viewport: Option<super::Viewport>,
     editor: LineEditor,
     draft_cache:std::cell::OnceCell<String>,
     focus: Focus,
     body_mode: BodyMode,
-    document: Vec<String>,
+    document: Document,
     target: String,
     geometry: Option<BodyGeometry>,
     layout_revision: u64,
     work_areas: crate::work::zone::Areas,
-    document_map: Vec<usize>,
     content_start: usize,
     selection: super::selection::MouseSelect,
     selected_text: Option<String>,
@@ -237,7 +295,8 @@ impl Frame {
     }
 
     pub fn set_document(&mut self, rows: &[String]) {
-        self.document = rows.iter().take(4096).map(|row| crate::paint::safe_row(row)).collect();
+        self.document.lines = rows.iter().map(|row| crate::paint::safe_row(row)).collect();
+        self.document.ends.clear();
         self.body_mode = BodyMode::Document;
         self.prev_frame.clear();
     }
@@ -261,7 +320,8 @@ impl Frame {
     }
 
     pub fn document_line_at(&self,row:usize)->Option<usize>{
-        (self.body_mode==BodyMode::Document).then(||self.document_map.get(self.content_start+row).copied()).flatten()
+        let at = self.content_start + row;
+        (self.body_mode == BodyMode::Document && at < self.document.rows()).then(|| self.document.line_at(at))
     }
 
     pub fn toggle_tool_output(&mut self) -> bool {
@@ -381,8 +441,7 @@ impl Frame {
 
     pub fn record(&mut self, rows: impl IntoIterator<Item = String>) {
         if self.body_mode == BodyMode::Document {
-            self.document.extend(rows.into_iter().map(|row| crate::paint::safe_row(&row)));
-            self.document.truncate(4096);
+            self.document.lines.extend(rows.into_iter().map(|row| crate::paint::safe_row(&row)));
         } else { self.transcript.record(rows); }
     }
 
@@ -495,12 +554,11 @@ impl Frame {
             draft_cache:std::cell::OnceCell::new(),
             focus: Focus::None,
             body_mode: BodyMode::Ox,
-            document: Vec::new(),
+            document: Document::default(),
             target: String::new(),
             geometry: None,
             layout_revision: 0,
             work_areas: Default::default(),
-            document_map: Vec::new(),
             content_start: 0,
             selection: Default::default(),
             selected_text: None,
@@ -541,16 +599,10 @@ impl Frame {
             hint: self.footer_hint.clone(),
             ..compose::FooterChrome::default()
         };
-        let document = if self.body_mode == BodyMode::Document {
-            self.document_map.clear();
-            Some(self.document.iter().enumerate().flat_map(|(index,row)| {
-                let rows = crate::paint::wrap_rows(row, view.main_width());
-                let rows:Vec<String>=if rows.is_empty() { vec![String::new()] } else { rows.into_iter().map(|(text, _)| text).collect() };
-                self.document_map.extend(std::iter::repeat_n(index,rows.len()));
-                rows
-            }).take(4096).collect::<Vec<_>>())
+        let content = if self.body_mode == BodyMode::Document {
+            self.document.layout(view.main_width(), &mut self.scroll);
+            Some(compose::ContentView::Wrapped(&self.document))
         } else { None };
-        let content = document.as_deref().map(compose::ContentView::Document);
         let input = self.editor.as_str();
         if let device::Device::Scroll(scroll) = &mut self.device {
             if let Some(content) = content {

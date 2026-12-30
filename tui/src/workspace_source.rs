@@ -151,7 +151,7 @@ pub trait Provider: Send {
     fn set_wake(&mut self, _wake: Wake) {}
     fn tags(&self) -> Option<TagCatalog> { None }
     fn projects(&self) -> Option<TagCatalog> { None }
-    fn project_conversations(&self) -> Option<std::sync::mpsc::Receiver<Conversations>> { None }
+    fn project_conversations(&self, _tabs: Vec<(String, bool)>) -> Option<std::sync::mpsc::Receiver<Conversations>> { None }
     fn conversation_here(&self, device: Option<&str>) -> bool { device.is_none() }
     fn focus_herdr(&self, _row: &Conversation) -> Option<std::sync::mpsc::Receiver<String>> { None }
     fn read_projects(&mut self) {}
